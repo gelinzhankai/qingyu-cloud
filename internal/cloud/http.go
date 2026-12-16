@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 )
@@ -63,6 +64,11 @@ func (a *App) guard(next http.Handler) http.Handler {
 		hdr.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'")
 		if !strings.EqualFold(r.Host, a.host) {
 			fail(w, 421, "bad_host", "访问地址无效")
+			return
+		}
+		// A private feed must never pass through ServeMux's path-cleaning redirects.
+		if clean := path.Clean(r.URL.Path); clean == "/feed" || strings.HasPrefix(clean, "/feed/") || strings.HasPrefix(r.URL.Path, "/feed/") {
+			a.serveManagedFeed(w, r)
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "POST" {

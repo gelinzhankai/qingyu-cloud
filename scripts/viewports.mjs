@@ -17,15 +17,24 @@ const screen=`<!doctype html><html lang="zh"><meta charset=utf-8><title>轻羽�
 <script>
 const frame=document.querySelector('iframe'),sel=document.querySelector('select')
 const sizes=()=>{const [w,h]=sel.value.split('×');frame.width=w;frame.height=h}
+const slow=new URLSearchParams(location.search).has('slow')
+if(slow)sel.value='1280×720'
 sizes()
 sel.onchange=()=>{sizes();frame.contentWindow.location.reload()}
 for(const btn of document.querySelectorAll('button'))btn.onclick=()=>frame.src=btn.dataset.href
-frame.src='/'
+frame.src=slow?'/?slow=1':'/'
 setInterval(()=>{
  const d=frame.contentDocument
  if(!d)return
  const app=d.querySelector('[data-open="apps"]')?.getBoundingClientRect()
  const width=d.documentElement.scrollWidth-frame.clientWidth
+ const cinema=d.querySelector('.cinema')
+ if(slow&&cinema){
+  const visible=cinema.querySelector('video.on-air')
+  const poster=frame.contentWindow.getComputedStyle(cinema).backgroundImage.startsWith('url(')
+  document.querySelector('output').value=visible?'电影已就绪 '+visible.videoWidth+'×'+visible.videoHeight:poster?'视频延迟 5 秒 · 同帧封面':'准备中'
+  return
+ }
  document.querySelector('output').value='横向溢出 '+width+' px'+(app && app.top<frame.clientHeight && app.bottom>0?'　按钮下沿 '+Math.round(app.bottom)+' px':'')
 },400)
 </script></html>`
@@ -62,6 +71,10 @@ const server=createServer(async(req,res)=>{
   const type=mime[extname(file)]
   if(!file.startsWith(root+sep)||!type)throw Error()
   const {size}=await stat(file)
+  if(file.endsWith('.mp4') && req.headers.referer==='http://'+host+'/?slow=1'){
+    await new Promise(resolve=>setTimeout(resolve,5000))
+    if(res.destroyed)return
+  }
   const requested=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||'')
   const start=Number(requested?.[1]||0),end=Math.min(Number(requested?.[2]||size-1),size-1)
   if(requested)res.setHeader('Content-Range',`bytes ${start}-${end}/${size}`)
