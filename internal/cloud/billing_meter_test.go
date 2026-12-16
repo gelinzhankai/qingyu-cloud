@@ -1,0 +1,168 @@
+package cloud
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func meterRow(alias string, from, at, used int64, disabled bool) string {
+	return fmt.Sprintf(`{"profileId":%q,"startAt":%d,"observedAt":%d,"usedBytes":%d,"disabled":%t}`, alias, from, at, used, disabled)
+}
+
+func meterBatch(rows ...string) string { return `{"samples":[` + strings.Join(rows, ",") + `]}` }
+
+func TestBillingMeterOnlyAppliesFreshCurrentManagedReadings(t *testing.T) {
+	guest := billingFixture(t)
+	alice, bob := guest.signedIn(t, "register", "alice"), guest.signedIn(t, "register", "bob")
+	admin := guest.signedIn(t, "admin", "operator")
+	a := guest.app
+	start, end, after := billingAt("2027-01-31"), billingAt("2027-02-28"), billingAt("2027-03-31")
+	first := alice.approved(t, admin, "light", "new", 1)
+	if err := a.DeliverManaged(first, billingAlias, 100, end, []byte(managedRawFirst), []byte(managedClashFirst)); err != nil {
+		t.Fatal(err)
+	}
+	second := alice.approved(t, admin, "plus", "change", 2)
+	if err := a.DeliverManaged(second, billingAliasB, 200, after, []byte(managedRawNext), []byte(managedClashNext)); err != nil {
+		t.Fatal(err)
+	}
+	legacy := bob.approved(t, admin, "light", "new", 1)
+	if err := a.Deliver(legacy, managedThirdAlias, billingPrimary, "", 100, end); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(rows ...string) {
+		t.Helper()
+		if err := a.importMeter(t.Context(), strings.NewReader(meterBatch(rows...))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := start + 1000
+	guest.at(now)
+	apply(meterRow(billingAlias, start, now-300, 5, false),
+		meterRow(billingAliasB, end, now, 0, true), meterRow(managedThirdAlias, start, now, 0, false))
+	if sub := alice.subscription(t, "active"); sub.SyncedAt != now-300 || *sub.UsedBytes != 5 {
+		t.Fatal("eligible sample lost to unrelated invalid profiles")
+	}
+	bob.subscription(t, "pending_sync")
+	for _, row := range []string{
+		meterRow(billingAlias, start, now-300, 5, true),
+		meterRow(billingAlias, start, now-299, 4, true),
+		meterRow(billingAlias, start, now+1, 9, true),
+		meterRow(billingAlias, start+1, now, 9, true),
+		meterRow(billingAlias, start, now-1, -1, false),
+		meterRow(billingAlias, start, now-300, 9, false),
+	} {
+		apply(row)
+	}
+	apply(meterRow(billingAlias, start, now, 10, true), meterRow(billingAlias, start, now, 10, false))
+	if sub := alice.subscription(t, "active"); sub.SyncedAt != now-300 || *sub.UsedBytes != 5 {
+		t.Fatal("invalid or ambiguous reading changed service")
+	}
+	guest.at(now + 400)
+	apply(meterRow(billingAlias, start, now+99, 9, true))
+	apply(meterRow(billingAlias, start, now+99, 9, false))
+	if sub := alice.subscription(t, "pending_sync"); sub.SyncedAt != now-300 {
+		t.Fatal("stale file revived the service")
+	}
+	apply(meterRow(billingAlias, start, now+400, 11, false))
+	alice.subscription(t, "active")
+	// A newer interactive update must beat a stale disable event in the file.
+	guest.at(now + 402)
+	if err := a.SyncUsage(billingAlias, start, 12, now+402); err != nil {
+		t.Fatal(err)
+	}
+	apply(meterRow(billingAlias, start, now+401, 12, true))
+	alice.subscription(t, "active")
+	guest.at(now + 403)
+	for range 3 {
+		apply(meterRow(billingAlias, start, now+403, 12, true))
+	}
+	alice.subscription(t, "pending_sync")
+	if err := a.SyncUsage(billingAlias, start, 13, now+403); err == nil {
+		t.Fatal("meter stop was not persistent")
+	}
+	for _, action := range []string{"usage.sync", "subscription.disable"} {
+		var n int
+		if err := a.db.QueryRow("SELECT count(*) FROM audit_log WHERE action=? AND target=?", action, first).Scan(&n); err != nil || n != 1 {
+			t.Fatal("replay duplicated audit events")
+		}
+	}
+	guest.at(end + 10)
+	alice = guest.signedIn(t, "login", "alice")
+	apply(meterRow(billingAlias, start, end+10, 15, true), meterRow(billingAliasB, end, end+10, 0, false))
+	if sub := alice.subscription(t, "active"); sub.Current.OrderID != second || *sub.UsedBytes != 0 {
+		t.Fatal("new term did not receive its own measured zero")
+	}
+}
+
+func TestBillingMeterDuplicateAndBrokenBatches(t *testing.T) {
+	g := billingFixture(t)
+	alice, bob, admin := g.signedIn(t, "register", "alice"), g.signedIn(t, "register", "bob"), g.signedIn(t, "admin", "operator")
+	a := g.app
+	from, end := billingAt("2027-01-31"), billingAt("2027-02-28")
+	if err := a.DeliverManaged(alice.approved(t, admin, "light", "new", 1), billingAlias, 100, end, []byte(managedRawFirst), []byte(managedClashFirst)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeliverManaged(bob.approved(t, admin, "light", "new", 1), billingAliasB, 100, end, []byte(managedRawNext), []byte(managedClashNext)); err != nil {
+		t.Fatal(err)
+	}
+	one := meterRow(billingAlias, from, from, 12, false)
+	other := meterRow(billingAliasB, from, from, 16, false)
+	valid := meterBatch(one)
+	for _, invalid := range []string{
+		valid + strings.Repeat(" ", (2<<20)-len(valid)+1), valid + valid, valid + "!", `{"samples":null}`, `{"samples":[],"samples":[` + one + `]}`,
+		strings.TrimSuffix(valid, "}") + `,"unexpected":"private-value"}`,
+		meterBatch(one, "{"), strings.Replace(valid, `"disabled":false`, `"disabled":false,"extra":1`, 1),
+		strings.Replace(valid, `"disabled":false`, `"disabled":false,"disabled":true`, 1),
+		strings.Replace(valid, `,"usedBytes":12`, "", 1), strings.Replace(valid, `,"disabled":false`, "", 1),
+		strings.Replace(valid, `"usedBytes":12`, `"usedBytes":null`, 1),
+	} {
+		if err := a.importMeter(t.Context(), strings.NewReader(invalid)); err != nil && (strings.Contains(err.Error(), "private-value") || strings.Contains(err.Error(), billingAlias)) {
+			t.Fatal("meter error leaked input")
+		}
+		alice.subscription(t, "pending_sync")
+	}
+	if err := a.importMeter(t.Context(), strings.NewReader(meterBatch(one, other, one))); err != nil {
+		t.Fatal(err)
+	}
+	alice.subscription(t, "pending_sync")
+	bob.subscription(t, "active")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_ = a.importMeter(ctx, strings.NewReader(valid))
+	alice.subscription(t, "pending_sync")
+	exact := valid + strings.Repeat(" ", (2<<20)-len(valid))
+	for range 2 {
+		if err := a.importMeter(t.Context(), strings.NewReader(exact)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sub := alice.subscription(t, "active"); sub.SyncedAt != from || *sub.UsedBytes != 12 {
+		t.Fatal("exact-size batch was not imported")
+	}
+	if err := a.ImportMeterFile(t.Context(), filepath.Join(t.TempDir(), "missing.json")); err != nil {
+		t.Fatal("absent snapshot is normal")
+	}
+}
+
+func TestBillingMeterDoesNotReadDirectoriesOrLinks(t *testing.T) {
+	g := billingFixture(t)
+	m := g.app
+	dir := t.TempDir()
+	file := filepath.Join(dir, "private-name.json")
+	if err := os.WriteFile(file, []byte(meterBatch()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "alias.json")
+	if err := m.ImportMeterFile(t.Context(), dir); err == nil {
+		t.Fatal("directory accepted as a sample file")
+	}
+	if err := os.Symlink(file, link); err == nil {
+		if err := m.ImportMeterFile(t.Context(), link); err == nil || strings.Contains(err.Error(), link) {
+			t.Fatal("symlink trusted or path leaked")
+		}
+	}
+}

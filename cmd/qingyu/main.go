@@ -219,6 +219,36 @@ func command(args []string, in io.Reader, out io.Writer) error {
 	return json.NewEncoder(out).Encode(map[string]bool{"ok": true})
 }
 
+// One worker reads the configured path at startup and then on each tick.
+// Calls never overlap, and the caller joins it before closing the database.
+func startMeter(ctx context.Context, a *cloud.App, interval time.Duration) <-chan struct{} {
+	done := make(chan struct{})
+	file := os.Getenv("QY_METER_FILE")
+	if file == "" {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		failed := false
+		for ctx.Err() == nil {
+			err := a.ImportMeterFile(ctx, file)
+			if err != nil && !failed && ctx.Err() == nil {
+				log.Print("计量文件暂不可用，将在下一次更新时重试。")
+			}
+			failed = err != nil
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return done
+}
+
 func serve(a *cloud.App, addr string, out io.Writer) error {
 	if !localAddress(addr) {
 		return errors.New("loopback address required")
@@ -235,9 +265,10 @@ func serve(a *cloud.App, addr string, out io.Writer) error {
 		IdleTimeout: 45 * time.Second, WriteTimeout: 2 * time.Minute, MaxHeaderBytes: 16384,
 		ErrorLog: log.New(io.Discard, "", 0)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
+	meterDone := startMeter(ctx, a, 15*time.Second)
+	defer func() { stop(); <-meterDone }()
 	fmt.Fprintln(out, "轻羽云已就绪")
 	select {
 	case e := <-done:
