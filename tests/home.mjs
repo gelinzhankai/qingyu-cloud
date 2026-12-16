@@ -592,20 +592,36 @@ test('首页与导航直达套餐，视野观察器尚未回调时首帧也完�
   }
 })
 
+// jsdom has no layout. Resolve the app scene's relative units before CSSOM
+// parsing, and apply only the container and height rules for this viewport.
+function appStyles(w){
+  const style=mountStyles(w,'story'),source=style.textContent
+  return (width,height)=>{
+    style.textContent=source
+      .replace(/([\d.]+)(cqw|svh)/g,(_,v,unit)=>v*(unit==='cqw'?width:height)/100+'px')
+      .replace(/min\(([\d.]+)px,\s*([\d.]+)px\)/g,(_,a,b)=>Math.min(a,b)+'px')
+      .replace(/clamp\(([\d.]+)px,\s*([\d.]+)px,\s*([\d.]+)px\)/g,(_,a,b,c)=>Math.max(a,Math.min(b,c))+'px')
+    const matching=rule=>{
+      if(!rule.containerName&&!rule.media)return [rule.cssText]
+      const match=rule.conditionText.match(/(min|max)-(width|height):\s*(\d+)px/)
+      if(!match)return []
+      const actual=match[2]==='width'?width:height
+      if(match[1]==='max'?actual>+match[3]:actual<+match[3])return []
+      return [...rule.cssRules].flatMap(matching)
+    }
+    style.textContent=[...style.sheet.cssRules].flatMap(matching).join('\n')
+  }
+}
+
+function appSize(style,axis){
+  return style[axis].replace(/var\((--[\w-]+)\)/g,(_,name)=>style.getPropertyValue(name))
+}
+
 test('五项 AI 应用在平板和手机上有足够空间排成三加二',async t=>{
   const {w,find,all}=await home(t)
-  const style=mountStyles(w,'story')
-  // jsdom has no layout. Apply each container's matching CSSOM rules, then
-  // compare the resulting flex-item minimum and gutters to the available span.
-  const css=[...style.sheet.cssRules]
+  const apply=appStyles(w)
   for(const width of [320,390,600,720,760]){
-    const rules=css.flatMap(rule=>{
-      if(!rule.containerName) return [rule.cssText]
-      const match=rule.conditionText.match(/(min|max)-width:\s*(\d+)px/)
-      if(!match || (match[1]==='max' ? width>+match[2] : width<+match[2]))return []
-      return [...rule.cssRules].map(sub=>sub.cssText)
-    })
-    style.textContent=rules.join('\n')
+    apply(width,700)
     const box=w.getComputedStyle(find('#app-spot'))
     const cards=all('.app-tile').map(el=>w.getComputedStyle(el))
     const available=Math.min(width-(width<=366?32:width<=480?38:44),parseFloat(box.maxWidth))
@@ -616,6 +632,46 @@ test('五项 AI 应用在平板和手机上有足够空间排成三加二',async
     assert.equal(cards.length,5)
     assert(needed(3)<=available+.01,width+'px 宽时三项至少需要 '+needed(3)+'px，可用 '+available+'px')
     assert(needed(4)>available)
+  }
+})
+
+test('应用图标在各断点都有明确的正方形边界，SVG 不会把底块撑高',async t=>{
+  const {w,find}=await home(t)
+  mountStyles(w,'base')
+  const apply=appStyles(w)
+  for(const [width,height] of [[720,700],[760,700],[320,568],[390,844],[600,900],[761,700],[1024,768],[1920,938]]){
+    apply(width,height)
+    const icon=w.getComputedStyle(find('.app-emblem'))
+    const side=appSize(icon,'width')
+    assert.ok(parseFloat(side)>0, width+'px 下图标必须有明确宽度')
+    assert.equal(appSize(icon,'height'),side,width+'px 下图标高度须与宽度一致')
+    assert.equal(icon.flexShrink,'0')
+    const mark=w.getComputedStyle(find('.app-emblem .mark'))
+    assert.equal(mark.width,mark.height)
+    assert.equal(mark.position,'absolute')
+  }
+})
+
+test('720 和 760 宽、700 高时两行应用加查看全部按钮留有底部空间',async t=>{
+  const {w,find}=await home(t)
+  const apply=appStyles(w)
+  const css=s=>w.getComputedStyle(find('.app-copy '+s))
+  const px=parseFloat
+  const line=s=>{
+    const {fontSize,lineHeight}=css(s)
+    return px(fontSize)*(lineHeight==='normal'?1.4:Number(lineHeight))
+  }
+  for(const width of [720,760]){
+    apply(width,700)
+    const tabs=css('.segments'),box=css('#app-spot'),icon=css('.app-emblem')
+    const tabHeight=px(tabs.marginTop)+2*(px(tabs.paddingTop)+px(tabs.borderTopWidth))+px(css('.segments button').minHeight)
+    const side=appSize(icon,'height')
+    // Reserve even the SVG's intrinsic 150px if the block has no height.
+    const row=(px(side)||150)+px(icon.marginBottom)+2*px(css('.app-tile').gap)+line('.app-tile strong')+line('.app-tile small')
+    const grid=px(box.marginTop)+2*row+px(box.rowGap)+px(box.marginBottom)
+    const content=2*line('h2')+tabHeight+grid+px(css('.r-link').minHeight)
+    // Allow 80px each side even in the static, reduced-motion layout.
+    assert.ok(content+160<=700,width+'px 宽时应用内容占 '+content+'px，需留出上下各 80px')
   }
 })
 

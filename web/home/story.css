@@ -58,8 +58,9 @@
 .app-copy .segments{margin-top:clamp(30px,5svh,56px)}
 #app-spot{display:flex;align-items:center;justify-content:center;gap:clamp(32px,4.6cqw,96px);margin:clamp(47px,7.6svh,90px) auto clamp(42px,6.1svh,67px)}
 .app-tile{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:7.4cqw;animation:rise .51s cubic-bezier(.2,.78,.18,1) backwards;animation-delay:calc(var(--i)*.055s)}
-.app-emblem{display:grid;place-items:center;position:relative;width:clamp(85px,7cqw,146px);aspect-ratio:1;border-radius:26%;background:linear-gradient(160deg,#fff 40%,#f5f8fd);box-shadow:0 0 0 1px #1524520d,0 18px 37px -13px #14326625,inset 0 0 0 3px white;transition:transform .35s cubic-bezier(.18,.8,.28,1.25),box-shadow .3s;margin-bottom:16px}
-.app-emblem .mark{width:61%;height:61%}
+/* Give both axes a definite size. The SVG's intrinsic size must not stretch the tile. */
+.app-emblem{--emblem-size:clamp(85px,7cqw,146px);position:relative;flex:none;width:var(--emblem-size);height:var(--emblem-size);border-radius:26%;background:linear-gradient(160deg,#fff 40%,#f5f8fd);box-shadow:0 0 0 1px #1524520d,0 18px 37px -13px #14326625,inset 0 0 0 3px white;transition:transform .35s cubic-bezier(.18,.8,.28,1.25),box-shadow .3s;margin-bottom:16px}
+.app-emblem .mark{position:absolute;inset:0;margin:auto;width:61%;height:61%}
 .app-tile:hover .app-emblem,.app-tile:focus-visible .app-emblem{transform:translateY(-10px) rotate(-4deg);box-shadow:0 0 0 1px #1731ae15,0 24px 38px -13px #2249d341,inset 0 0 0 3px white}
 .app-tile strong{font-size:clamp(17px,1.32cqw,25px);letter-spacing:-.02em;line-height:1.3}
 .app-tile small{color:#616e82;font-size:clamp(13px,.9cqw,17px);font-weight:450;letter-spacing:0}
@@ -109,7 +110,7 @@
  .opening .flight{--span:min(53cqw,86svh);left:73%}
  .speed-copy h2{font-size:7.4cqw}.device-copy>p,.price-copy>p{font-size:1.93cqw}
  .device-copy{width:47%}.hardware{width:51%}.device-copy .segments button{font-size:13px;padding-inline:9px;min-height:39px}
- #app-spot{gap:4.1cqw}.app-tile strong{font-size:16px}.app-emblem{width:9.5cqw}
+ #app-spot{gap:4.1cqw}.app-tile strong{font-size:16px}.app-emblem{--emblem-size:9.5cqw}
  .price .home-plans{width:min(41cqw,375px)}
  .recap{gap:19px}.recap :is(a,button){font-size:14px}
 }
@@ -132,7 +133,7 @@
  .app-copy .segments{margin-top:31px}
  #app-spot{flex-wrap:wrap;gap:27px 6%;width:100%;max-width:400px;margin:42px auto 32px}
  .app-tile{min-width:0;flex:0 0 28%;gap:5px}
- .app-emblem{width:clamp(60px,16cqw,80px);margin-bottom:8px}.app-tile strong{font-size:14px}.app-tile small{font-size:12px}
+ .app-emblem{--emblem-size:clamp(60px,min(16cqw,10svh),80px);margin-bottom:8px}.app-tile strong{font-size:14px}.app-tile small{font-size:12px;line-height:1.35}
  .spread{flex-direction:column;align-items:center;text-align:center;gap:38px}.hardware{margin:0;width:min(100%,460px)}
  .device-copy,.price-copy{width:100%}.device-copy>p,.price .price-copy>p{margin:18px auto 0;font-size:clamp(14px,3.9cqw,18px)}
  .device-copy .segments{margin-top:24px}#client-guide{margin-top:21px}#client-guide p{font-size:15px}#client-guide .r-link{margin-top:12px}
@@ -152,7 +153,7 @@
  .story{--measure:calc(100% - 32px)}.opening-copy p{font-size:13px;letter-spacing:-.035em}.opening-copy h1{font-size:41px}
  .opening .hero-button{font-size:15px;margin-top:20px;min-height:46px}
  .segments button,.device-copy .segments button{padding-inline:7px;font-size:12px}.segments button{min-height:39px}
- .app-tile strong{font-size:13px}.app-tile small{font-size:11px}.app-emblem{width:54px}
+ .app-tile strong{font-size:13px}.app-tile small{font-size:11px}.app-emblem{--emblem-size:54px}
  #app-spot{column-gap:5%}.story .price h2{font-size:26px}.price .pick{gap:18px}.price .price-copy>p{font-size:13px}
 }
 @media(max-height:675px){
@@ -221,7 +222,7 @@
  .velocity .app-copy h2{font-size:clamp(45px,min(5cqw,10.5svh),102px)}
  .velocity .app-copy .segments{margin-top:clamp(19px,4.65svh,51px)}
  .velocity #app-spot{margin:clamp(25px,6svh,72px) auto clamp(19px,5.3svh,65px)}
- .velocity .app-emblem{width:clamp(72px,min(7cqw,14svh),144px)}
+ .velocity .app-emblem{--emblem-size:clamp(72px,min(7cqw,14svh),144px)}
 }
 @container screen (max-width:760px){
 
@@ -230,7 +231,7 @@
  .velocity .app-copy #app-spot{margin:clamp(20px,4.2svh,39px) auto clamp(14px,3.4svh,35px);row-gap:clamp(12px,3svh,29px)}
 }
 @media(max-height:690px){
- .velocity .app-emblem{width:clamp(43px,8.3svh,58px);margin-bottom:3px}.velocity .app-tile{gap:3px}
+ .velocity .app-emblem{--emblem-size:clamp(43px,8.3svh,58px);margin-bottom:3px}.velocity .app-tile{gap:3px}
  .velocity .app-copy .r-link{min-height:37px}
  .velocity .app-copy .segments{margin-top:14px}.velocity .app-copy .segments button{min-height:35px}
  .velocity .app-copy #app-spot{margin:19px auto 14px;row-gap:12px}
