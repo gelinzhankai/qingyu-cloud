@@ -65,7 +65,7 @@ func initialize(dir, path, keyFile string) error {
 }
 
 func command(args []string, in io.Reader, out io.Writer) error {
-	usage := errors.New("expected init, serve, check, backup FILE, admin, deliver, period, usage or observations")
+	usage := errors.New("expected init, serve, check, backup FILE, admin, preview, deliver, period, usage or observations")
 	if len(args) == 0 || len(args) != 1 && !(len(args) == 2 && args[0] == "backup") {
 		return usage
 	}
@@ -91,7 +91,11 @@ func command(args []string, in io.Reader, out io.Writer) error {
 	if cmd == "serve" {
 		conf.StaticDir = env("QY_STATIC", filepath.Join("dist", "public"))
 	}
-	a, err := cloud.Open(conf)
+	open := cloud.OpenExisting
+	if cmd == "init" {
+		open = cloud.Create
+	}
+	a, err := open(conf)
 	if err != nil {
 		return err
 	}
@@ -128,6 +132,16 @@ func command(args []string, in io.Reader, out io.Writer) error {
 			return usage
 		}
 		err = a.BootstrapAdmin(p.Email, p.Password, p.TotpSecret)
+	case "preview":
+		var p struct{ OrderID string }
+		if read(&p) != nil || p.OrderID == "" {
+			return usage
+		}
+		result, e := a.DeliveryPreview(p.OrderID)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(result)
 	case "deliver":
 		var p struct {
 			OrderID, ProfileID, URL, ClashURL string

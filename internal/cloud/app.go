@@ -45,7 +45,22 @@ type window struct {
 	end   time.Time
 }
 
+// Open initializes a new path or verifies an existing Qingyu database.
 func Open(c Config) (*App, error) {
+	return openApp(c, openOrCreate)
+}
+
+// OpenExisting never creates a database, even if it disappears while opening.
+func OpenExisting(c Config) (*App, error) {
+	return openApp(c, requireExisting)
+}
+
+// Create is the exclusive initialization path used by the init command.
+func Create(c Config) (*App, error) {
+	return openApp(c, requireNew)
+}
+
+func openApp(c Config, mode openMode) (*App, error) {
 	u, err := url.Parse(c.Origin)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.Fragment != "" || u.RawQuery != "" ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()))) {
@@ -54,12 +69,8 @@ func Open(c Config) (*App, error) {
 	if c.Database == "" || c.Key == ([32]byte{}) {
 		return nil, errors.New("a separate database and encryption key are required")
 	}
-	db, err := openDatabase(c.Database)
+	db, err := openDatabase(c.Database, c.Key, mode)
 	if err != nil {
-		return nil, err
-	}
-	if err = verifyKey(db, c.Key); err != nil {
-		db.Close()
 		return nil, err
 	}
 	a := &App{db: db, now: time.Now, key: c.Key, origin: c.Origin, host: u.Host, deliveryHost: c.DeliveryHost, secure: u.Scheme == "https", hashSlots: make(chan struct{}, 2), limits: make(map[string]window)}

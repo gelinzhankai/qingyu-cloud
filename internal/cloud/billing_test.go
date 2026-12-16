@@ -10,7 +10,8 @@ import (
 // Reapplying the startup schema must preserve edited prices and hidden plans.
 func TestBillingCatalogRestart(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "billing.db")
-	db, err := openDatabase(file)
+	key := [32]byte{1}
+	db, err := openDatabase(file, key, requireNew)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +22,7 @@ func TestBillingCatalogRestart(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = openDatabase(file)
+	db, err = openDatabase(file, key, requireExisting)
 	if err != nil {
 		t.Fatal(err)
 	}

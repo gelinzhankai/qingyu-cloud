@@ -2,11 +2,82 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestLocalCommandsRejectForeignStoreWithoutWriting(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("QY_DATA", root)
+	keyFile := filepath.Join(root, "store.key")
+	t.Setenv("QY_KEY_FILE", keyFile)
+	t.Setenv("QY_ORIGIN", "http://localhost:7490")
+	path := filepath.Join(root, "store.db")
+	if err := os.WriteFile(keyFile, bytes.Repeat([]byte{1}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('keep')"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"check"}, {"backup", filepath.Join(root, "copy.db")}} {
+		var out bytes.Buffer
+		if err = command(args, strings.NewReader(""), &out); err == nil || out.Len() != 0 {
+			t.Errorf("%s accepted an unrelated SQLite file", args[0])
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("%s modified the unrelated file", args[0])
+		}
+	}
+}
+
+func TestLocalCheckRejectsMissingProof(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("QY_DATA", root)
+	t.Setenv("QY_KEY_FILE", filepath.Join(root, "store.key"))
+	t.Setenv("QY_ORIGIN", "http://localhost:7490")
+	var out bytes.Buffer
+	if err := command([]string{"init"}, strings.NewReader(""), &out); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "store.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("DELETE FROM key_check"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err = command([]string{"check"}, strings.NewReader(""), &out); err == nil || out.Len() != 0 {
+		t.Error("check trusted a store missing its proof")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("check modified the unsigned store")
+	}
+}
 
 func TestLocalBootstrapAndBackup(t *testing.T) {
 	root := t.TempDir()

@@ -7,48 +7,52 @@ import (
 	"path/filepath"
 )
 
-// A restore must provide the same key, even when no profile has been issued.
-func verifyKey(db *sql.DB, key [32]byte) error {
-	tx, e := db.Begin()
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	const context = "qingyu.store.v1"
+const storeIdentity = "qingyu.store.v1"
+
+// Verification is read-only. The initial migration creates the one proof.
+func verifyKey(db storeReader, key [32]byte) error {
 	var value string
-	err := tx.QueryRow("SELECT proof FROM key_check WHERE singleton=1").Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) {
-		proof, e := seal(key, context, context)
-		if e != nil {
-			return e
-		}
-		if _, e = tx.Exec("INSERT INTO key_check VALUES(1,?)", proof); e != nil {
-			return e
-		}
-	} else if err != nil {
+	err := db.QueryRow(`SELECT proof FROM key_check WHERE singleton=1
+		AND EXISTS (SELECT 1 FROM schema_log WHERE file='00_core.sql')`).Scan(&value)
+	if err != nil {
 		return err
-	} else if text, e := unseal(key, value, context); e != nil || text != context {
+	}
+	if text, e := unseal(key, value, storeIdentity); e != nil || text != storeIdentity {
 		return errors.New("store key mismatch")
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (a *App) Check() error {
+	return checkStore(a.db, a.key)
+}
+
+func checkStore(db *sql.DB, key [32]byte) error {
+	if err := verifyKey(db, key); err != nil {
+		return err
+	}
+	pending, err := pendingMigrations(db)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return errors.New("store missing migrations")
+	}
 	var status string
-	if e := a.db.QueryRow("PRAGMA quick_check").Scan(&status); e != nil {
+	if e := db.QueryRow("PRAGMA quick_check").Scan(&status); e != nil {
 		return e
 	}
 	if status != "ok" {
 		return errors.New("store integrity check failed")
 	}
 	var failures int64
-	if e := a.db.QueryRow("SELECT count(*) FROM pragma_foreign_key_check").Scan(&failures); e != nil {
+	if e := db.QueryRow("SELECT count(*) FROM pragma_foreign_key_check").Scan(&failures); e != nil {
 		return e
 	}
 	if failures != 0 {
 		return errors.New("foreign key check failed")
 	}
-	return verifyKey(a.db, a.key)
+	return nil
 }
 
 // VACUUM INTO includes committed WAL frames without copying a live DB file.
@@ -57,20 +61,47 @@ func (a *App) Snapshot(dest string) error {
 	if e != nil {
 		return e
 	}
-	file, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if _, e = os.Lstat(path); e == nil {
+		return os.ErrExist
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	file, e := os.CreateTemp(filepath.Dir(path), ".qingyu-backup-*")
 	if e != nil {
 		return e
 	}
+	temp := file.Name()
+	defer os.Remove(temp)
 	if e = file.Close(); e != nil {
 		return e
 	}
-	if _, e = a.db.Exec("VACUUM INTO ?", path); e != nil {
+	if _, e = a.db.Exec("VACUUM INTO ?", temp); e != nil {
 		return e
 	}
-	f, e := os.OpenFile(path, os.O_RDWR, 0600)
+	// Validate the actual snapshot without migrating it or touching the source.
+	copyDB, e := connectStore(temp, true)
 	if e != nil {
 		return e
 	}
-	defer f.Close()
-	return f.Sync()
+	if e = checkStore(copyDB, a.key); e != nil {
+		copyDB.Close()
+		return e
+	}
+	if e = copyDB.Close(); e != nil {
+		return e
+	}
+	f, e := os.OpenFile(temp, os.O_RDWR, 0600)
+	if e != nil {
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	// Linking a complete same-directory file is atomic and never replaces an
+	// existing destination, including one published by a concurrent backup.
+	return os.Link(temp, path)
 }
