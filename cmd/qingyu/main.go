@@ -65,6 +65,21 @@ func initialize(dir, path, keyFile string) error {
 	return f.Sync()
 }
 
+// An explicit null or duplicate must never turn a measured stop into an
+// unconditional stop. Pointers alone cannot distinguish null from omission.
+type stopField[T any] struct {
+	value   T
+	present bool
+}
+
+func (f *stopField[T]) UnmarshalJSON(raw []byte) error {
+	if f.present || bytes.Equal(raw, []byte("null")) {
+		return errors.New("invalid stop field")
+	}
+	f.present = true
+	return json.Unmarshal(raw, &f.value)
+}
+
 func command(args []string, in io.Reader, out io.Writer) error {
 	usage := errors.New("expected init, serve, check, backup FILE, admin, preview, deliver, deliver-managed, disable-managed, period, usage or observations")
 	if len(args) == 0 || len(args) != 1 && !(len(args) == 2 && args[0] == "backup") {
@@ -179,11 +194,21 @@ func command(args []string, in io.Reader, out io.Writer) error {
 		}
 		err = a.DeliverManaged(p.OrderID, p.ProfileID, p.GB, p.ExpiresAt, raw, clash)
 	case "disable-managed":
-		var p struct{ ProfileID string }
-		if read(&p) != nil {
+		var p struct {
+			ProfileID                      stopField[string]
+			StartAt, ObservedAt, UsedBytes stopField[int64]
+		}
+		if read(&p) != nil || !p.ProfileID.present {
 			return usage
 		}
-		err = a.DisableManaged(p.ProfileID)
+		switch {
+		case !p.StartAt.present && !p.ObservedAt.present && !p.UsedBytes.present:
+			err = a.DisableManaged(p.ProfileID.value)
+		case p.StartAt.present && p.ObservedAt.present && p.UsedBytes.present:
+			err = a.DisableManagedWithUsage(p.ProfileID.value, p.StartAt.value, p.UsedBytes.value, p.ObservedAt.value)
+		default:
+			return usage
+		}
 	case "period":
 		var p struct{ ProfileID string }
 		if read(&p) != nil {

@@ -144,15 +144,19 @@ func (a *App) DisableManaged(profileID string) error {
 	if disabled {
 		return nil
 	}
-	now := a.now().Unix()
-	err = billingWriteOne(tx, `UPDATE billing_managed_profiles SET disabled_at=? WHERE profile_id=? AND disabled_at IS NULL`, now, profileID)
-	if err != nil {
-		return err
-	}
-	if err := audit(tx, now, "cli", "subscription.disable", orderID); err != nil {
+	if err := markManagedDisabled(tx, a.now().Unix(), profileID, orderID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func markManagedDisabled(tx *sql.Tx, now int64, profileID, orderID string) error {
+	err := billingWriteOne(tx, `UPDATE billing_managed_profiles SET disabled_at=?
+		WHERE profile_id=? AND order_id=? AND disabled_at IS NULL`, now, profileID, orderID)
+	if err != nil {
+		return err
+	}
+	return audit(tx, now, "cli", "subscription.disable", orderID)
 }
 
 type managedGrant struct {

@@ -3,7 +3,6 @@ package cloud
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -116,62 +115,13 @@ func (a *App) importMeter(ctx context.Context, in io.Reader) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if row != nil && a.applyMeter(ctx, *row) != nil {
+		if row == nil || row.at < a.now().Unix()-meterMaxAge {
+			continue
+		}
+		// Replayed and ineligible rows are normal in a periodic snapshot.
+		if err := a.recordUsage(ctx, *row, true); err != nil && !errors.Is(err, errBillingUsage) {
 			failure = errMeter
 		}
 	}
 	return failure
-}
-
-func (a *App) applyMeter(ctx context.Context, s meterSample) error {
-	var q interface {
-		QueryRowContext(context.Context, string, ...any) *sql.Row
-	} = a.db
-	var tx *sql.Tx
-	if s.disabled {
-		// The unrestricted operator stop has no timestamp. Recheck this file's
-		// evidence under the same write lock as its irreversible transition.
-		var err error
-		tx, err = a.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		q = tx
-	}
-	now := a.now().Unix()
-	if s.at < now-meterMaxAge || s.at > now {
-		return nil
-	}
-	var orderID string
-	err := q.QueryRowContext(ctx, `SELECT p.order_id FROM billing_managed_profiles m
-		JOIN billing_periods p ON p.order_id=m.order_id AND p.profile_id=m.profile_id
-		JOIN billing_orders o ON o.id=p.order_id
-		LEFT JOIN billing_usage u ON u.order_id=p.order_id
-		WHERE m.profile_id=? AND m.disabled_at IS NULL AND o.status='delivered'
-		AND p.start_at=? AND p.end_at>? AND (u.order_id IS NULL OR (u.observed_at<? AND u.used_bytes<=?))`,
-		s.profile, s.start, now, s.at, s.used).Scan(&orderID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !s.disabled {
-		// Recheck after waiting for the shared store. SyncUsage also guards
-		// against an intervening newer CLI reading or an expired period.
-		if ctx.Err() != nil || s.at < a.now().Unix()-meterMaxAge {
-			return nil
-		}
-		return a.SyncUsage(s.profile, s.start, s.used, s.at)
-	}
-	err = billingWriteOne(tx, `UPDATE billing_managed_profiles SET disabled_at=?
-		WHERE profile_id=? AND order_id=? AND disabled_at IS NULL`, now, s.profile, orderID)
-	if err != nil {
-		return err
-	}
-	if err := audit(tx, now, "cli", "subscription.disable", orderID); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -262,52 +263,68 @@ func (a *App) CurrentPeriod(profileID string) (startAt, endAt int64, err error) 
 // SyncUsage records a cumulative byte counter scoped to one exact, current
 // period. Observations from prior periods cannot reset the present counter.
 func (a *App) SyncUsage(profileID string, startAt, usedBytes, observedAt int64) error {
-	if !billingProfileID.MatchString(profileID) || usedBytes < 0 || observedAt < startAt {
+	return a.recordUsage(context.Background(), meterSample{profile: profileID, start: startAt, used: usedBytes, at: observedAt}, false)
+}
+
+// DisableManagedWithUsage accepts the same evidence as a file-based stop.
+// A retry of an already applied stop cannot change the final reading.
+func (a *App) DisableManagedWithUsage(profileID string, startAt, usedBytes, observedAt int64) error {
+	return a.recordUsage(context.Background(), meterSample{profile: profileID, start: startAt, used: usedBytes, at: observedAt, disabled: true}, true)
+}
+
+// Validate against the current period under the store's immediate write lock.
+// Only the ordinary usage command may submit historical or unmanaged samples.
+func (a *App) recordUsage(ctx context.Context, s meterSample, managedOnly bool) error {
+	if !billingProfileID.MatchString(s.profile) || s.start <= 0 || s.used < 0 || s.at < s.start {
 		return errBillingUsage
 	}
-	tx, err := a.db.Begin()
+	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	now := a.now().Unix()
-	if observedAt > now {
+	if s.at > now || (managedOnly && s.at < now-meterMaxAge) {
 		return errBillingUsage
 	}
 	var orderID string
 	var managed, disabled bool
-	var previous sql.NullInt64
+	var previous, previousAt sql.NullInt64
 	var gb int64
-	err = tx.QueryRow(`SELECT p.order_id,m.profile_id IS NOT NULL,m.disabled_at IS NOT NULL,u.used_bytes,o.gb
+	err = tx.QueryRowContext(ctx, `SELECT p.order_id,m.profile_id IS NOT NULL,m.disabled_at IS NOT NULL,u.used_bytes,u.observed_at,o.gb
 		FROM billing_periods p JOIN billing_orders o ON o.id=p.order_id
-		LEFT JOIN billing_managed_profiles m ON m.order_id=p.order_id
+		LEFT JOIN billing_managed_profiles m ON m.order_id=p.order_id AND m.profile_id=p.profile_id
 		LEFT JOIN billing_usage u ON u.order_id=p.order_id
-		WHERE p.profile_id=? AND p.start_at=? AND p.end_at>?`, profileID, startAt, now).Scan(&orderID, &managed, &disabled, &previous, &gb)
+		WHERE p.profile_id=? AND p.start_at=? AND p.end_at>? AND o.status='delivered'`,
+		s.profile, s.start, now).Scan(&orderID, &managed, &disabled, &previous, &previousAt, &gb)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errBillingUsage
 	}
 	if err != nil {
 		return err
 	}
-	if disabled {
+	if managedOnly && !managed {
 		return errBillingUsage
 	}
-	res, err := tx.Exec(`INSERT INTO billing_usage(order_id,used_bytes,observed_at) VALUES(?,?,?)
+	if disabled && s.disabled && previousAt.Valid && previousAt.Int64 == s.at && previous.Int64 == s.used {
+		return nil
+	}
+	if disabled || (previous.Valid && (previousAt.Int64 >= s.at || previous.Int64 > s.used)) {
+		return errBillingUsage
+	}
+	err = billingWriteOne(tx, `INSERT INTO billing_usage(order_id,used_bytes,observed_at) VALUES(?,?,?)
 		ON CONFLICT(order_id) DO UPDATE SET used_bytes=excluded.used_bytes,observed_at=excluded.observed_at
 		WHERE excluded.observed_at>billing_usage.observed_at AND excluded.used_bytes>=billing_usage.used_bytes`,
-		orderID, usedBytes, observedAt)
+		orderID, s.used, s.at)
 	if err != nil {
 		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return errBillingUsage
 	}
 	quota := gb << 30
-	if !managed || !previous.Valid || (previous.Int64 < quota && usedBytes >= quota) {
+	if s.disabled {
+		if err := markManagedDisabled(tx, now, s.profile, orderID); err != nil {
+			return err
+		}
+	} else if !managed || !previous.Valid || (previous.Int64 < quota && s.used >= quota) {
 		if err := audit(tx, now, "cli", "usage.sync", orderID); err != nil {
 			return err
 		}
