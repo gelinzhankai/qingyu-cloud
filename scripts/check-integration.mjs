@@ -11,13 +11,15 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const project = resolve(import.meta.dirname, '..')
-const binary = process.argv[2] ? resolve(process.argv[2]) : join(project, 'bin', 'qingyu-new.exe')
+const executable = process.platform === 'win32' ? 'qingyu.exe' : 'qingyu'
+const binary = process.argv[2] ? resolve(process.argv[2]) : join(project, 'bin', executable)
 const site = join(project, 'dist', 'public')
 const loopback = '127.0.0.1'
 const deliveryHost = 'delivery.invalid'
 const stop = new AbortController()
 const now = () => Math.floor(Date.now() / 1000)
 const token = () => randomBytes(24).toString('hex')
+const profileAlias = () => 'qy-' + randomBytes(12).toString('hex')
 const account = () => ({ email: randomUUID() + '@example.invalid', password: token() })
 let stage = '检查预构建程序与静态文件'
 let checks = 0
@@ -61,15 +63,19 @@ function cli(dir, command, input, { destination, reject = false } = {}) {
   const args = destination ? [command, destination] : [command]
   const result = spawnSync(binary, args, {
     ...options(dir, loopback), encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL',
-    input: input === undefined ? '' : JSON.stringify(input), stdio: ['pipe', 'pipe', 'ignore']
+    input: input === undefined ? '' : JSON.stringify(input), stdio: ['pipe', 'pipe', 'pipe']
   })
   check(!result.error && result.status === (reject ? 1 : 0), '命令结果异常 ' + command)
   if (reject) {
-    check(!result.stdout.trim(), '被拒绝的命令返回了数据')
+    check(!result.stdout.trim() && result.stderr.trim() === '操作未完成。请检查服务状态、命令参数、密钥与数据目录。',
+      '被拒绝的命令输出异常')
     return
   }
   const data = JSON.parse(result.stdout)
-  if (!['preview', 'period'].includes(command)) check(data.ok === true, '命令未确认成功 ' + command)
+  check(result.stderr.length === 0, '命令产生了意外日志')
+  if (!['preview', 'period'].includes(command)) {
+    check(data.ok === true && Object.keys(data).length === 1, '命令未确认成功或包含额外字段 ' + command)
+  }
   return data
 }
 
@@ -83,8 +89,16 @@ async function withService(dir, run) {
   await new Promise(resolve => reservation.close(resolve))
   const address = loopback + ':' + port
   const child = spawn(binary, ['serve'], {
-    ...options(dir, address), stdio: ['ignore', 'pipe', 'ignore']
+    ...options(dir, address), stdio: ['ignore', 'pipe', 'pipe']
   })
+  // Only the fixed readiness banner is allowed. Do not echo or persist any logs.
+  let output = '', unexpectedLog = false
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', text => {
+    if (output.length + text.length > 80) unexpectedLog = true
+    else output += text
+  })
+  child.stderr.on('data', () => { unexpectedLog = true })
   const closed = once(child, 'close')
   try {
     const ready = await Promise.race([
@@ -110,12 +124,13 @@ async function withService(dir, run) {
       for await (const part of response) text += part
       return { headers: response.headers, status: response.statusCode, text }
     }
-    await run(send)
+    await run(send, 'http://' + address)
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill()
     const force = setTimeout(() => child.kill('SIGKILL'), 5_000)
     try { await closed } finally { clearTimeout(force) }
   }
+  check(!unexpectedLog && output.trim() === '轻羽云已就绪', '服务输出包含意外日志')
 }
 
 // Each client has its own cookie and account expectation, like a separate browser.
@@ -263,11 +278,117 @@ async function activate(source, user, order, profileId, links, usedBytes) {
   return { startAt, observedAt }
 }
 
+async function deliverManaged(source, member, admin, plan, kind, secrets) {
+  const { order } = await member('/orders', {
+    planId: plan.id, version: plan.version, requestId: randomUUID()
+  })
+  check(order.kind === kind && order.plan.gb === plan.gb, '独立周期的订单类型或额度异常')
+  const orderId = order.id
+  await admin('/admin/orders/' + orderId + '/review', { decision: 'approve', note: '独立周期验收' })
+  const preview = cli(source, 'preview', { orderId })
+  check(preview.orderId === orderId && preview.reuseProfile === false && !preview.profileId &&
+    preview.gb === plan.gb && preview.startAt < preview.endAt, '独立周期预览错误')
+  // Each format in each period has unique, inert text. Never use real client files.
+  const raw = 'Mock text only, no connection settings. ' + randomUUID()
+  const clash = '# Mock YAML comment only, no connection settings. ' + randomUUID()
+  const rawBase64 = Buffer.from(raw).toString('base64')
+  const clashBase64 = Buffer.from(clash).toString('base64')
+  secrets.push(raw, clash, rawBase64, clashBase64)
+  const profileId = profileAlias()
+  cli(source, 'deliver-managed', { orderId, profileId, gb: plan.gb, expiresAt: preview.endAt, rawBase64, clashBase64 })
+  return { orderId, profileId, gb: plan.gb, raw, clash, startAt: preview.startAt, endAt: preview.endAt }
+}
+
+function feedPath(link, origin) {
+  const path = new URL(link).pathname
+  check(link === origin + path && /^\/feed\/[0-9a-f]{64}$/.test(path), '独立订阅地址不属于本次服务')
+  return path
+}
+
+async function readFeeds(send, paths, current, usedBytes) {
+  // Subscription clients use the issued address alone, without the account cookie.
+  for (const format of ['raw', 'clash']) {
+    const { status, headers, text } = await send(paths[format])
+    check(status === 200 && text === current[format], '订阅文件与当期交付内容不符')
+    const type = format === 'raw' ? 'text/plain' : 'application/yaml'
+    check(headers['content-type']?.startsWith(type) && headers['content-disposition']?.startsWith('attachment;') &&
+      headers['cache-control'] === 'no-store' && !headers.location, '订阅下载格式或缓存策略异常')
+    const info = Object.fromEntries((headers['subscription-userinfo'] ?? '').split(';')
+      .map(field => field.trim().split('=')))
+    check(info.upload === '0' && info.download === String(usedBytes) &&
+      info.total === String(current.gb * 2 ** 30) && info.expire === String(current.endAt),
+      '订阅下载显示的当期用量、额度或到期时间错误')
+  }
+}
+
+async function verifyDisabled(send, member, paths) {
+  await member('/access', {}, 403)
+  const sub = await member('/subscription')
+  check(!sub.canAccess && sub.periods.length === 2, '停用后仍能领取配置或账期丢失')
+  for (const path of Object.values(paths)) {
+    const { status, headers, text } = await send(path)
+    check(status === 404 && headers['cache-control'] === 'no-store' && !headers.location &&
+      !headers['subscription-userinfo'] && text.trim() === '404 page not found', '停用后旧订阅仍可用或泄露信息')
+  }
+}
+
+async function checkManaged(source, send, origin, admin, other, secrets) {
+  stage = '独立周期首次交付与下载'
+  const identity = account()
+  secrets.push(identity.password)
+  const member = client(send, secrets)
+  const { user } = await member('/register', identity)
+  const plan = (await member('/plans')).plans.find(item => item.id === 'plus')
+  const current = await deliverManaged(source, member, admin, plan, 'new', secrets)
+  const { profileId } = current
+  // Activation uses the commit clock, which may be one second after the preview.
+  Object.assign(current, cli(source, 'period', { profileId }))
+  await member('/access', {}, 403)
+  const usage = { profileId, startAt: current.startAt, usedBytes: 456789, observedAt: now() }
+  cli(source, 'usage', usage)
+  const links = await member('/access', {})
+  const paths = { raw: feedPath(links.url, origin), clash: feedPath(links.clashUrl, origin) }
+  check(paths.raw !== paths.clash, '两种格式的订阅地址相同')
+  for (const path of Object.values(paths)) secrets.push(path.slice('/feed/'.length))
+  await other('/access', {}, 403)
+  await other('/access', {}, 401, { 'X-QY-Account': user.id })
+  await admin('/access', {}, 403)
+  await readFeeds(send, paths, current, usage.usedBytes)
+
+  stage = '提前续费与当期额度隔离'
+  // Renew the same plan with a different allowance so early switching is observable.
+  const { id, ...fields } = plan
+  const { plan: revised } = await admin('/admin/plans/' + id, { ...fields, gb: plan.gb + 25 })
+  const next = await deliverManaged(source, member, admin, revised, 'renew', secrets)
+  check(current.profileId !== next.profileId && current.endAt === next.startAt &&
+    current.gb !== next.gb, '续费未使用独立且连续的账期')
+  cli(source, 'period', { profileId: next.profileId }, { reject: true })
+  cli(source, 'usage', { ...usage, profileId: next.profileId, startAt: next.startAt }, { reject: true })
+  const sub = await member('/subscription')
+  check(sub.status === 'active' && sub.canAccess && sub.usedBytes === usage.usedBytes &&
+    sub.current.orderId === current.orderId && sub.current.plan.gb === current.gb &&
+    sub.current.endAt === current.endAt && sub.expiresAt === next.endAt && sub.periods.length === 2 &&
+    sub.periods[1].orderId === next.orderId && sub.periods[1].plan.gb === next.gb &&
+    sub.periods[1].startAt === current.endAt, '提前续费修改了当期或未正确安排下一期')
+  const renewed = await member('/access', {})
+  check(renewed.url === links.url && renewed.clashUrl === links.clashUrl, '提前续费改变了订阅地址')
+  await readFeeds(send, paths, current, usage.usedBytes)
+
+  stage = '停用独立周期与旧地址失效'
+  cli(source, 'disable-managed', { profileId })
+  cli(source, 'disable-managed', { profileId })
+  await verifyDisabled(send, member, paths)
+  const { events } = await admin('/admin/audit')
+  check(events.filter(e => e.action === 'subscription.disable' && e.target === current.orderId).length === 1 &&
+    !events.some(e => [profileId, next.profileId].includes(e.target)), '停用审计重复、缺失或含私密代号')
+  return { identity, paths }
+}
+
 async function exercise(source, restored) {
   stage = '独立初始化与创建运营账号'
   const ops = account(), customer = account(), peer = account()
   const otp = authenticator()
-  const profileId = 'qy-' + randomBytes(12).toString('hex')
+  const profileId = profileAlias()
   const links = {
     url: 'https://' + deliveryHost + '/sub/' + token(),
     clashUrl: 'https://' + deliveryHost + '/clash/' + token()
@@ -277,8 +398,8 @@ async function exercise(source, restored) {
   cli(source, 'check')
   cli(source, 'admin', { ...ops, totpSecret: otp.totpSecret })
   const usedBytes = 123456
-  let order, ticketId
-  await withService(source, async send => {
+  let order, ticketId, managed
+  await withService(source, async (send, origin) => {
     stage = '静态入口和匿名访问'
     for (const page of ['/', '/account/', '/ops/']) {
       const res = await send(page)
@@ -302,6 +423,8 @@ async function exercise(source, restored) {
     await other('/access', {}, 403)
     await admin('/access', {}, 403)
     check((await other('/subscription')).status === 'none', '另一账户错误获得权益')
+    managed = await checkManaged(source, send, origin, admin, other, secrets)
+    await verifyActive(user, order, links, usedBytes)
 
     stage = '审计与在线备份'
     const { events } = await admin('/admin/audit')
@@ -342,6 +465,9 @@ async function exercise(source, restored) {
       tickets[0].messages.length === 2, '恢复后工单不一致')
     check(orders.length === 1 && orders[0].id === order.id &&
       orders[0].status === 'delivered', '恢复后订单不一致')
+    const member = client(send, secrets)
+    await member('/login', managed.identity)
+    await verifyDisabled(send, member, managed.paths)
   })
 }
 
