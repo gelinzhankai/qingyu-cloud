@@ -596,3 +596,44 @@ test('运营 · 写入收到结构错误或指向别的工单的回执，拒绝�
   assert.equal(ui.root.querySelector('[name=otp]'), null)
   assert.match(ui.text(), /核对提交结果/)
 })
+
+test('运营 · 收到同源身份变化信号即时重查，忽略更早返回的旧身份', async t => {
+  const ui = await open(t, { '/admin/orders': { orders: [order] } })
+  const win = ui.doc.defaultView
+  const pending = Promise.withResolvers()
+  ui.server['/session'] = () => pending.promise
+  win.dispatchEvent(new win.Event('qy-session-change'))
+  assert.equal(ui.root.inert, true)
+  ui.server['/session'] = { user: member }
+  win.dispatchEvent(new win.Event('qy-session-change'))
+  await settle()
+  assert.match(ui.text(), /无运营权限/)
+  pending.resolve({ user: admin })
+  await settle()
+  assert.doesNotMatch(ui.text(), /member@example.org|operator@example.org/)
+  assert.equal(ui.root.querySelector('aside'), null)
+  assert.equal(ui.root.inert, false)
+  ui.server['/session'] = { user: null }
+  win.dispatchEvent(new win.Event('qy-session-change'))
+  await settle()
+  assert.ok(ui.find('[name=otp]'))
+})
+
+test('运营 · 另一个窗口退出后立即清除私密工单与草稿，再登录时不带回旧内容', async t => {
+  const ui = await open(t, { '/admin/tickets': { tickets: [ticket] } })
+  const win = ui.doc.defaultView
+  await ui.visit('tickets')
+  await ui.action('expand')
+  ui.input('body', '不应跨会话带回')
+  ui.server['/session'] = { user: null }
+  win.dispatchEvent(new win.Event('qy-session-change'))
+  await settle()
+  assert.equal(ui.root.querySelector('[name=body]'), null)
+  assert.doesNotMatch(ui.text(), /member@example.org/)
+  ui.server['/session'] = { user: admin }
+  win.dispatchEvent(new win.Event('qy-session-change'))
+  await settle()
+  await ui.visit('tickets')
+  await ui.action('expand')
+  assert.equal(ui.find('[name=body]').value, '')
+})

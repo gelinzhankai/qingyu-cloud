@@ -241,6 +241,11 @@ export async function mountOps(root, request = api) {
   doc.addEventListener('visibilitychange', () => {
     if (doc.visibilityState === 'visible' && user) verifyIdentity()
   })
+  win.addEventListener('qy-session-change', () => {
+    // The cross-window signal carries no identity. Only trust a fresh server response.
+    if (user) verifyIdentity()
+    else session()
+  })
   win.matchMedia?.('(max-width: 820px)').addEventListener('change', () => {
     if (find('.drawer')) setDrawer(root, false)
   })
