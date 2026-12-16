@@ -2,7 +2,7 @@
 
 ## 公共约定
 
-所有 API 路径在 `/api` 下。成功直接返回以下 JSON，失败为 `{error:"可显示的简短中文",code:"machine_code"}`，没有外层 data。POST 发送 JSON 对象，带 `X-QY-Request: 1`，严格同源。认证为 HttpOnly 会话，401 指向登录，403 拒绝，409 需刷新，429 请稍后重试。所有时间为 Unix 秒，北京时间展示，ID 为不透明字符串。网页勿持久化凭据。以下均省略 `/api`。
+所有 API 路径在 `/api` 下。成功直接返回以下 JSON，失败为 `{error:"可显示的简短中文",code:"machine_code"}`，没有外层 data。POST 发送 JSON 对象，带 `X-QY-Request: 1`，严格同源。认证为 HttpOnly 会话。已读取账号的页面在后续私有请求中附 `X-QY-Account` 预期账号，服务端在认证后比对，用于阻止跨窗口误操作。401 指向登录，403 拒绝，409 需刷新，429 请稍后重试。所有时间为 Unix 秒，北京时间展示，ID 为不透明字符串。网页勿持久化凭据。以下均省略 `/api`。
 
 ## 身份
 
@@ -17,7 +17,7 @@
 - Plan 为 `{id:"light"|"plus"|"max",name,gb,priceFen,version,active}`。GET `/plans` 返回 `{plans:[Plan]}`，公开只含在售，默认 light 轻享 100GB、plus 畅享 200GB、max 尽享 300GB。价格按分整数。
 - Order 为 `{id,plan:Plan,kind:"new"|"renew"|"change",status:"pending"|"approved"|"rejected"|"cancelled"|"delivered",createdAt,updatedAt,note}`。GET `/orders` 返回 `{orders:[Order]}`，按时间倒序。POST `/orders` 传 `{planId,version,requestId}`，requestId 为浏览器每次发起生成的 UUID，重试保持，返回 `{order:Order}`。POST `/orders/{id}/cancel` 传 `{}`，仅 pending 可撤回，返回 `{order}`。
 - GET `/subscription` 返回 `{status:"none"|"active"|"exhausted"|"expired"|"pending_sync",current:Period|null,periods:[Period],expiresAt:0,usedBytes:null,syncedAt:0,canAccess:false}`。Period 为 `{orderId,plan:Plan,startAt,endAt}`。过期不显示密钥，未知用量保留 null。POST `/access` 传 `{}`，返回 `{url,clashUrl}`，有权限才响应，clashUrl 可空，复制与二维码均在本地完成。
-- GET `/admin/plans` 含已下架，POST `/admin/plans/{id}` 传 `{name,gb,priceFen,active,version}`，返回 `{plan}`。GET `/admin/orders` 返回 `{orders:[Order & {email,userId}]}`。POST `/admin/orders/{id}/review` 传 `{decision:"approve"|"reject",note}`，返回 `{order}`，仅改变审核状态。交付由受限命令核验，前台不接受任意地址。
+- GET `/admin/plans` 含已下架，POST `/admin/plans/{id}` 传 `{name,gb,priceFen,active,version}`，返回 `{plan}`。GET `/admin/orders` 返回 `{orders:[Order & {email,userId}]}`。POST `/admin/orders/{id}/review` 传 `{decision:"approve"|"reject"|"return",note}`，返回 `{order}`。`approve` 和 `reject` 限待审核，`return` 仅可把未交付的 `approved` 变为 `rejected`，需提供 2–500 字用户可见原因。交付由受限命令核验，前台不接受任意地址。
 
 ## 支持与公告
 
@@ -34,9 +34,20 @@
 ## 服务实现契约
 
 `internal/cloud` 单包，主控实现 `type App struct {db *sql.DB; now func() time.Time; key [32]byte; origin string; secure bool; ...}`、`type Actor struct {ID,Email,Role,SessionID string}` (JSON id,email,role，SessionID 不输出)。所有时间取 `a.now().Unix()`。主控自动嵌入并依次运行 `schema/*.sql`，SQLite 外键开启、WAL、单连接、串行事务，请勿在未关闭 rows 或事务时再查 a.db。
-主控提供：
+共享基础函数见下。
 - `func decode(w http.ResponseWriter,r *http.Request,out any) bool`，未知字段、格式错误时已响应。`func send(w http.ResponseWriter,status int,v any)`，`func fail(w http.ResponseWriter,status int,code,message string)`，`func internalError(w http.ResponseWriter)`。`func newID() string` 返回 16 随机字节的小写十六进制文本。
 - `type privateHandler func(http.ResponseWriter,*http.Request,Actor)`，`a.member(h privateHandler) http.HandlerFunc` 接受已登录，`a.admin(h privateHandler) http.HandlerFunc` 仅限管理员。`func audit(tx *sql.Tx,at int64,actor,action,target string) error`，主控建审计表。`func seal(key [32]byte,plaintext,aad string)(string,error)` 和 `unseal` 同签名，AES-GCM。
 - `func newTestApp(t *testing.T) *App` 及 `func (a *App) Handler() http.Handler`。`a.origin` 测试为 http://localhost，secure=false。`func (a *App) allowed(bucket string,n int,period time.Duration) bool`、`func clientIP(r *http.Request) string`。真实 IP 只信任回环反代的 X-Real-IP。`App` 预留 `hashSlots chan struct{}` 容量 2。
 - 各模块实现 `func (a *App) authRoutes(mux *http.ServeMux)`、`billingRoutes`、`supportRoutes`，Go 1.22 `mux.HandleFunc("POST /api/orders/{id}/cancel",a.member(...))`。认证模块提供 `func (a *App) authenticate(r *http.Request)(Actor,bool)`、`func (a *App) BootstrapAdmin(email,password,totpSecret string) error`，建 `users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,role TEXT NOT NULL,...)`。
 - 订阅模块提供 CLI 方法 `func (a *App) Deliver(orderID,profileID,url,clashURL string,gb int,expiresAt int64) error`、`func (a *App) SyncUsage(profileID string,startAt,usedBytes,observedAt int64) error`，profileID 为新配置白名单代号，URL 必须加密，绝不输出。交付由受信任运维进程核对后调用。时钟为实际核验时间，允许到期误差不超过 5 分钟，账期仍严格计算。
+
+## 首发托管交付与计量
+
+维护端把 JSON 写到命令的标准输入流，禁止把敏感值当作命令行参数。管理命令不对网络提供调用入口。正式交付使用下面的受限流程。
+
+1. `preview` 接收 `{orderId}`，读取已通过的申请，核对 `startAt`、`endAt`、`gb` 和 `reuseProfile`。生效时刻以提交时的服务端事务为准。
+2. `deliver-managed` 接收 `{orderId,profileId,gb,expiresAt,rawBase64,clashBase64}`。两种内容来自受信任适配器的已核验响应，各自用标准 Base64 编码后提交，解码上限各 20 KiB。每个账期都使用新的独立配置。兼容命令 `deliver` 不用于此流程。
+3. `period` 接收 `{profileId}` 返回当期 `{startAt,endAt}`。`usage` 接收 `{profileId,startAt,observedAt,usedBytes}`，字节按上行与下行相加，每 GB 按 2 的 30 次方字节计。时钟、账期和累计读数必须吻合。
+4. `QY_METER_FILE` 由独立进程原子发布，最大 2 MiB，内容形如 `{"samples":[{"profileId":"代号","startAt":1,"observedAt":2,"usedBytes":3,"disabled":false}]}`。网站启动及每 15 秒读取。Linux 的上级目录和普通文件归 root 所有，组和其他用户不可写。仅导入当前托管账期五分钟以内的有效读数。重复代号不采信，旧读数不回写，未提供此变量时关闭后台导入。
+5. `disable-managed` 仅提供 `{profileId}` 时强制永久停用该期。附带完整 `startAt,observedAt,usedBytes` 时，同步过校验的最终用量并在同一事务中停用。人工撤销上游权限需要另行执行。
+6. 只有本人 `POST /api/access` 可以取回导入地址。客户端单独 `GET /feed/{token}`，仅限有效的当期配置和最近十分钟内未耗尽的用量。两个格式各有一个高熵凭据，续费有效期连续时保持地址，过期重开时轮换。禁止附带查询参数，失败统一返回 404，成功返回不可缓存的附件和 `Subscription-Userinfo`。上游只提供合计用量时记入 download 字段，upload 为零。公开页面不得记录地址。
