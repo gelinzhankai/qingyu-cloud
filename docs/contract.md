@@ -6,9 +6,10 @@
 
 ## 身份
 
-- GET `/session` 公开，返回 `{user:null}` 或 `{user:{id,email,role:"user"|"admin"}}`。
+- GET `/session` 公开，返回 `{user:null}` 或 `{user:{id,email,role:"user"|"admin"}}`。运营页面读取 `/session?portal=ops` 时额外返回 `adminLogin`，取值为 `password` 或 `totp`。参数只控制提示信息，认证方式由服务端决定。
 - POST `/register` 传 `{email,password}`，成功自动登录，返回 `{user,recoveryCode}`，一次性展示。邮箱仅用作账号，不暗示已验证。密码 10 至 128 UTF-8 字节。
-- POST `/login` 传 `{email,password,otp?}`，运营账号需 TOTP，返回 `{user}`。POST `/logout` 传 `{}`，返回 `{ok:true}`。
+- POST `/login` 传 `{email,password}`。仅在运营登录方式为 `totp` 时另传六位字符串 `otp`，保留前导零。成功返回 `{user}`。POST `/logout` 传 `{}`，返回 `{ok:true}`。
+- 运营登录方式仅影响登录。运营改密仍须动态码，普通用户找回流程不会重置运营密码。切回双因素后，单密码运营会话无法继续访问。普通用户会话有效期和权限不变。
 - POST `/recover` 传 `{email,recoveryCode,password}`，仅普通用户，旧会话失效，返回 `{recoveryCode}`，需重新登录。POST `/password` 传 `{oldPassword,password,otp?}`，返回 `{recoveryCode}`，当前会话保留，其余失效。
 - 找回成功后，恢复码在页面隐藏时遮蔽。返回后只有 `/session` 明确返回 `{user:null}` 才继续显示。收到其他窗口的身份变更通知、发现已登录或无法核对身份时清除恢复码。未保存时可登录后通过修改密码生成新码。
 - GET `/sessions` 返回 `{sessions:[{id,current,createdAt,expiresAt,device}]}`，POST `/sessions/{id}/revoke` 传 `{}` 返回 `{ok:true}`。会话标识与令牌无关。

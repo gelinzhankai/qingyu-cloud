@@ -213,7 +213,7 @@ func (a *App) checkPassword(ctx context.Context, email, password string) (verifi
 // Recheck the exact password record inside the write transaction to prevent
 // an in-flight login surviving password recovery. Consume an OTP only if the
 // session creation or password rotation also commits successfully.
-func (a *App) confirmCredentials(tx *sql.Tx, now int64, c verifiedAccount, otp string) error {
+func (a *App) confirmCredentials(tx *sql.Tx, now int64, c verifiedAccount, otp, purpose string) error {
 	var secret string
 	var last int64
 	err := tx.QueryRow("SELECT totp_secret,totp_step FROM users WHERE id=? AND role=? AND password_hash=?", c.ID, c.Role, c.hash).Scan(&secret, &last)
@@ -222,6 +222,11 @@ func (a *App) confirmCredentials(tx *sql.Tx, now int64, c verifiedAccount, otp s
 	}
 	if err != nil || c.Role == "user" {
 		return err
+	}
+	// Only the server's login policy may relax the second factor. A change
+	// to the operator's password still requires proof from the authenticator.
+	if purpose == "login" && c.Role == "admin" && a.adminLogin == "password" {
+		return nil
 	}
 	raw, err := unseal(a.key, secret, "totp:"+c.ID)
 	if err != nil {
@@ -247,12 +252,16 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	defer a.releaseHashSlot()
 	c, err := a.checkPassword(r.Context(), email, in.Password)
 	if err != nil {
+		if a.adminLogin == "password" && errors.Is(err, errInvalidAuth) {
+			fail(w, 401, "credentials", "邮箱或密码不正确")
+			return
+		}
 		authFailure(w, err)
 		return
 	}
 	var cookie *http.Cookie
 	err = a.authTx(r.Context(), c.ID, "session.login", c.ID, func(tx *sql.Tx, now int64) error {
-		if err := a.confirmCredentials(tx, now, c, in.OTP); err != nil {
+		if err := a.confirmCredentials(tx, now, c, in.OTP, "login"); err != nil {
 			return err
 		}
 		var err error
@@ -352,7 +361,7 @@ func (a *App) changePassword(w http.ResponseWriter, r *http.Request, u Actor) {
 	}
 	var cookie *http.Cookie
 	err = a.authTx(r.Context(), u.ID, "account.password", u.ID, func(tx *sql.Tx, now int64) error {
-		if err := a.confirmCredentials(tx, now, c, in.OTP); err != nil {
+		if err := a.confirmCredentials(tx, now, c, in.OTP, "password"); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("UPDATE users SET password_hash=?,recovery_hash=? WHERE id=?", hash, recoveryHash, u.ID); err != nil {

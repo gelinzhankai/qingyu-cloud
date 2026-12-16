@@ -91,6 +91,7 @@ func command(args []string, in io.Reader, out io.Writer) error {
 	}
 	if cmd == "serve" {
 		conf.StaticDir = env("QY_STATIC", filepath.Join("dist", "public"))
+		conf.AdminLogin = os.Getenv("QY_ADMIN_LOGIN")
 	}
 	open := cloud.OpenExisting
 	if cmd == "init" {

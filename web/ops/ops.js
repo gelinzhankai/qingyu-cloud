@@ -43,6 +43,7 @@ export async function mountOps(root, request = api) {
   const previous = new Map()
   const replies = new Map()
   let user = null
+  let passwordOnly = false
   let view = 'orders'
   let compact = false
   let busy = false
@@ -79,7 +80,7 @@ export async function mountOps(root, request = api) {
 
   function signedOut(message = '') {
     reset()
-    root.innerHTML = login()
+    root.innerHTML = login(passwordOnly)
     notice(message, !!message)
   }
 
@@ -186,8 +187,10 @@ export async function mountOps(root, request = api) {
     const current = revision
     root.innerHTML = gate('<p role="status">正在核验身份…</p>')
     try {
-      const result = await request('/session')
-      if (revision === current) await enter(result)
+      const result = await request('/session?portal=ops')
+      if (revision !== current) return
+      passwordOnly = result.adminLogin === 'password'
+      await enter(result)
     } catch (error) {
       if (revision === current) failed(error, '/session', true)
     }
@@ -198,8 +201,12 @@ export async function mountOps(root, request = api) {
     const form = event.target
     if (busy || form.id !== 'login') return
     const { email, password, otp } = form.elements
-    const body = { email: email.value.trim(), password: password.value, otp: otp.value }
-    password.value = otp.value = ''
+    const body = { email: email.value.trim(), password: password.value }
+    password.value = ''
+    if (otp) {
+      body.otp = otp.value
+      otp.value = ''
+    }
     write('/login', body, enter)
   })
 
@@ -228,8 +235,9 @@ export async function mountOps(root, request = api) {
     root.inert = true
     root.setAttribute('aria-busy', 'true')
     try {
-      const { user: account } = await request('/session')
+      const { user: account, adminLogin } = await request('/session?portal=ops')
       if (current !== check) return
+      passwordOnly = adminLogin === 'password'
       if (!account) signedOut('会话已失效，请重新登录。')
       else if (account.role !== 'admin' || account.id !== user.id) await enter({ user: account })
     } catch (error) {

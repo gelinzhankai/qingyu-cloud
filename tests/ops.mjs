@@ -24,7 +24,7 @@ async function open(t, routes = {}) {
   assert.ok(root && doc.querySelector('script[type=module][src]'), '运营端应加载独立模块')
   const { mountOps } = await import('../web/ops/ops.js')
   const calls = []
-  const server = { '/session': { user: admin }, '/admin/orders': { orders: [] }, ...routes }
+  const server = { '/session?portal=ops': { user: admin }, '/admin/orders': { orders: [] }, ...routes }
   await mountOps(root, async (path, body) => {
     calls.push([path, structuredClone(body)])
     const answer = server[path]
@@ -54,17 +54,56 @@ async function open(t, routes = {}) {
 }
 
 test('运营 · 普通账号不能读取后台数据，可退出后重新登录', async t => {
-  const ui = await open(t, { '/session': { user: member }, '/logout': { ok: true } })
+  const ui = await open(t, { '/session?portal=ops': { user: member }, '/logout': { ok: true } })
   assert.match(ui.text(), /无运营权限/)
   assert.equal(ui.root.querySelector('nav'), null)
-  assert.deepEqual(ui.calls, [['/session', undefined]])
+  assert.deepEqual(ui.calls, [['/session?portal=ops', undefined]])
   await ui.action('logout')
   assert.equal(ui.find('[name=password]').type, 'password')
   assert.deepEqual(ui.writes(), [['/logout', {}]])
 })
 
+test('运营 · 仅密码模式只提交邮箱和密码，失败可重试，退出仍无需动态码', async t => {
+  const ui = await open(t, {
+    '/session?portal=ops': {user: null, adminLogin: 'password'},
+    '/login': failure(401, '邮箱或密码不正确'),
+    '/logout': {ok: true}
+  })
+  assert.doesNotMatch(ui.text(), /验证器|动态码|验证码|扫码/)
+  assert.equal(ui.root.querySelector('input[name=otp]'), null)
+  assert.equal(ui.find('[name=email]').autocomplete, 'username')
+  assert.equal(ui.find('[name=password]').autocomplete, 'current-password')
+  ui.input('email', admin.email)
+  ui.input('password', 'sample-pass!')
+  await ui.click('[type=submit]')
+  assert.equal(ui.find('[name=password]').value, '')
+  assert.equal(ui.find('[name=email]').value, admin.email)
+  assert.match(ui.text(), /邮箱或密码不正确/)
+  ui.server['/login'] = {user: admin}
+  ui.input('password', 'different-pass!')
+  await ui.click('[type=submit]')
+  assert.deepEqual(ui.writes().at(-1), ['/login', {email: admin.email, password: 'different-pass!'}])
+  assert.equal(ui.find('h1').textContent, '申请审核')
+  await ui.action('logout')
+  assert.equal(ui.root.querySelectorAll('#login input').length, 2)
+  assert.equal(ui.root.querySelector('[name=otp]'), null)
+  assert.equal(ui.doc.defaultView.localStorage.length + ui.doc.defaultView.sessionStorage.length, 0)
+})
+
+test('运营 · 会话过期后遵照最新登录方式，缺失或未知策略仍要求动态码', async t => {
+  const ui = await open(t, {'/session?portal=ops': {user: admin, adminLogin: 'totp'}})
+  ui.server['/session?portal=ops'] = {user: null, adminLogin: 'password'}
+  ui.doc.defaultView.dispatchEvent(new ui.doc.defaultView.Event('qy-session-change'))
+  await settle()
+  assert.equal(ui.root.querySelectorAll('#login input').length, 2)
+  ui.server['/session?portal=ops'] = {user: null, adminLogin: 'invalid'}
+  ui.doc.defaultView.dispatchEvent(new ui.doc.defaultView.Event('qy-session-change'))
+  await settle()
+  assert.equal(ui.find('[name=otp]').required, true)
+})
+
 test('运营 · 密码和动态码一起提交，登录失败不保留密码或验证码', async t => {
-  const ui = await open(t, { '/session': { user: null }, '/login': failure(401, '登录信息有误') })
+  const ui = await open(t, { '/session?portal=ops': { user: null }, '/login': failure(401, '登录信息有误') })
   assert.equal(ui.find('[name=otp]').autocomplete, 'one-time-code')
   ui.input('email', admin.email)
   ui.input('password', 'sample-pass!')
@@ -88,10 +127,10 @@ test('运营 · 密码和动态码一起提交，登录失败不保留密码或�
 })
 
 test('运营 · 无法检查会话时提供重试，不显示推测的空列表', async t => {
-  const ui = await open(t, { '/session': failure(503, '暂时不可用') })
+  const ui = await open(t, { '/session?portal=ops': failure(503, '暂时不可用') })
   assert.match(ui.text(), /暂时不可用/)
   assert.doesNotMatch(ui.text(), /暂无申请/)
-  ui.server['/session'] = { user: admin }
+  ui.server['/session?portal=ops'] = { user: admin }
   await ui.action('retry')
   assert.match(ui.text(), /暂无申请/)
 })
@@ -348,7 +387,7 @@ test('运营 · 从其他标签页返回时重新检查身份，账号已切换�
   const ui = await open(t, { '/admin/orders': { orders: [order] } })
   await ui.action('expand')
   assert.match(ui.text(), /member@example.org/)
-  ui.server['/session'] = { user: member }
+  ui.server['/session?portal=ops'] = { user: member }
   Object.defineProperty(ui.doc, 'visibilityState', { value: 'visible' })
   ui.doc.dispatchEvent(new ui.doc.defaultView.Event('visibilitychange'))
   await settle()
@@ -415,7 +454,7 @@ test('运营 · 提交中切回页面仍立即核验身份，旧会话的提交�
   await ui.action('expand')
   ui.input('body', '旧会话的答复')
   await ui.click('[type=submit]')
-  ui.server['/session'] = { user: member }
+  ui.server['/session?portal=ops'] = { user: member }
   Object.defineProperty(ui.doc, 'visibilityState', { value: 'visible' })
   ui.doc.dispatchEvent(new ui.doc.defaultView.Event('visibilitychange'))
   await settle()
@@ -438,7 +477,7 @@ test('运营 · 切回时提交未完成，提交结束后再次排除身份已�
   Object.defineProperty(ui.doc, 'visibilityState', { value: 'visible' })
   ui.doc.dispatchEvent(new ui.doc.defaultView.Event('visibilitychange'))
   await settle()
-  ui.server['/session'] = { user: null }
+  ui.server['/session?portal=ops'] = { user: null }
   pending.resolve({ order: { ...order, status: 'approved' } })
   await settle()
   assert.ok(ui.find('[name=otp]'))
@@ -467,7 +506,7 @@ test('运营 · 200 的响应正文中断后必须重查工单，已送达的回
 
 test('运营 · 登录 2xx 正文异常时先核对会话，不要求再次使用动态码', async t => {
   const ui = await open(t, {
-    '/session': { user: null },
+    '/session?portal=ops': { user: null },
     '/login': Object.assign(failure(204, '响应不完整'), { code: 'invalid_response' })
   })
   ui.input('email', admin.email)
@@ -475,7 +514,7 @@ test('运营 · 登录 2xx 正文异常时先核对会话，不要求再次使�
   ui.input('otp', '012345')
   await ui.click('[type=submit]')
   assert.equal(ui.root.querySelector('[name=password]'), null)
-  ui.server['/session'] = { user: admin }
+  ui.server['/session?portal=ops'] = { user: admin }
   await ui.action('retry')
   assert.equal(ui.find('h1').textContent, '申请审核')
   assert.equal(ui.writes().length, 1)
@@ -640,10 +679,10 @@ test('运营 · 收到同源身份变化信号即时重查，忽略更早返回�
   const ui = await open(t, { '/admin/orders': { orders: [order] } })
   const win = ui.doc.defaultView
   const pending = Promise.withResolvers()
-  ui.server['/session'] = () => pending.promise
+  ui.server['/session?portal=ops'] = () => pending.promise
   win.dispatchEvent(new win.Event('qy-session-change'))
   assert.equal(ui.root.inert, true)
-  ui.server['/session'] = { user: member }
+  ui.server['/session?portal=ops'] = { user: member }
   win.dispatchEvent(new win.Event('qy-session-change'))
   await settle()
   assert.match(ui.text(), /无运营权限/)
@@ -652,7 +691,7 @@ test('运营 · 收到同源身份变化信号即时重查，忽略更早返回�
   assert.doesNotMatch(ui.text(), /member@example.org|operator@example.org/)
   assert.equal(ui.root.querySelector('aside'), null)
   assert.equal(ui.root.inert, false)
-  ui.server['/session'] = { user: null }
+  ui.server['/session?portal=ops'] = { user: null }
   win.dispatchEvent(new win.Event('qy-session-change'))
   await settle()
   assert.ok(ui.find('[name=otp]'))
@@ -664,12 +703,12 @@ test('运营 · 另一个窗口退出后立即清除私密工单与草稿，再�
   await ui.visit('tickets')
   await ui.action('expand')
   ui.input('body', '不应跨会话带回')
-  ui.server['/session'] = { user: null }
+  ui.server['/session?portal=ops'] = { user: null }
   win.dispatchEvent(new win.Event('qy-session-change'))
   await settle()
   assert.equal(ui.root.querySelector('[name=body]'), null)
   assert.doesNotMatch(ui.text(), /member@example.org/)
-  ui.server['/session'] = { user: admin }
+  ui.server['/session?portal=ops'] = { user: admin }
   win.dispatchEvent(new win.Event('qy-session-change'))
   await settle()
   await ui.visit('tickets')

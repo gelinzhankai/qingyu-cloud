@@ -33,28 +33,48 @@ func (a *App) authenticate(r *http.Request) (Actor, bool) {
 	return u, err == nil
 }
 
+// The prefix is included in the stored digest. Restoring TOTP, even by
+// reverting to the old release (64-byte cookies only), rejects these grants.
+const passwordLoginPrefix = "p."
+
+func (a *App) newSessionToken(u Actor) string {
+	token := newID() + newID()
+	if u.Role == "admin" && a.adminLogin == "password" {
+		return passwordLoginPrefix + token
+	}
+	return token
+}
+
 func (a *App) lookupSession(r *http.Request) (Actor, error) {
 	cookies := r.CookiesNamed(a.cookieName())
-	if len(cookies) != 1 || len(cookies[0].Value) != 64 {
+	if len(cookies) != 1 {
+		return Actor{}, sql.ErrNoRows
+	}
+	token := cookies[0].Value
+	if len(token) != 64 && !(a.adminLogin == "password" && strings.HasPrefix(token, passwordLoginPrefix) && len(token) == 64+len(passwordLoginPrefix)) {
 		return Actor{}, sql.ErrNoRows
 	}
 	var u Actor
 	err := a.db.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.role,s.id FROM sessions s
-		JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`, tokenDigest(cookies[0].Value), a.now().Unix()).
+		JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`, tokenDigest(token), a.now().Unix()).
 		Scan(&u.ID, &u.Email, &u.Role, &u.SessionID)
 	return u, err
 }
 
 func (a *App) currentSession(w http.ResponseWriter, r *http.Request) {
 	u, err := a.lookupSession(r)
-	switch {
-	case err == nil:
-		send(w, 200, map[string]Actor{"user": u})
-	case errors.Is(err, sql.ErrNoRows):
-		send(w, 200, map[string]any{"user": nil})
-	default:
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		internalError(w)
+		return
 	}
+	data := map[string]any{"user": nil}
+	if err == nil {
+		data["user"] = u
+	}
+	if r.URL.Query().Get("portal") == "ops" {
+		data["adminLogin"] = a.adminLogin
+	}
+	send(w, 200, data)
 }
 
 // Keep a coarse, printable device label only. Raw UA strings may carry
@@ -97,7 +117,7 @@ func (a *App) openSession(tx *sql.Tx, now int64, u Actor, r *http.Request) (*htt
 	if u.Role == "admin" {
 		expires = now + 8*3600
 	}
-	token := newID() + newID()
+	token := a.newSessionToken(u)
 	_, err := tx.Exec(`INSERT INTO sessions(id,user_id,token_hash,created_at,expires_at,device)
 		VALUES(?,?,?,?,?,?)`, newID(), u.ID, tokenDigest(token), now, expires, sessionDevice(r.UserAgent()))
 	if err != nil {
@@ -111,7 +131,7 @@ func (a *App) rotateSession(tx *sql.Tx, now int64, u Actor, r *http.Request) (*h
 	if err != nil {
 		return nil, errInvalidAuth
 	}
-	token := newID() + newID()
+	token := a.newSessionToken(u)
 	var expires int64
 	err = tx.QueryRow(`UPDATE sessions SET token_hash=? WHERE id=? AND user_id=?
 		AND token_hash=? AND expires_at>? RETURNING expires_at`, tokenDigest(token), u.SessionID, u.ID, tokenDigest(old.Value), now).Scan(&expires)

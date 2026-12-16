@@ -14,6 +14,7 @@ import (
 
 type Config struct {
 	Database     string
+	AdminLogin   string
 	Origin       string
 	Key          [32]byte
 	DeliveryHost string
@@ -22,6 +23,7 @@ type Config struct {
 
 type App struct {
 	db                         *sql.DB
+	adminLogin                 string
 	now                        func() time.Time
 	key                        [32]byte
 	origin, host, deliveryHost string
@@ -61,6 +63,13 @@ func Create(c Config) (*App, error) {
 }
 
 func openApp(c Config, mode openMode) (*App, error) {
+	switch c.AdminLogin {
+	case "":
+		c.AdminLogin = "totp"
+	case "totp", "password":
+	default:
+		return nil, errors.New("unknown administrator login policy")
+	}
 	u, err := url.Parse(c.Origin)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.Fragment != "" || u.RawQuery != "" ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()))) {
@@ -73,7 +82,10 @@ func openApp(c Config, mode openMode) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{db: db, now: time.Now, key: c.Key, origin: c.Origin, host: u.Host, deliveryHost: c.DeliveryHost, secure: u.Scheme == "https", hashSlots: make(chan struct{}, 2), limits: make(map[string]window)}
+	a := &App{
+		db: db, now: time.Now, key: c.Key, origin: c.Origin, host: u.Host, deliveryHost: c.DeliveryHost,
+		adminLogin: c.AdminLogin, secure: u.Scheme == "https", hashSlots: make(chan struct{}, 2), limits: make(map[string]window),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.db.PingContext(r.Context()); err != nil {

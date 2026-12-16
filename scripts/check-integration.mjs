@@ -79,7 +79,7 @@ function cli(dir, command, input, { destination, reject = false } = {}) {
   return data
 }
 
-async function withService(dir, run) {
+async function withService(dir, run, adminLogin) {
   // The Go CLI requires an explicit nonzero port. Wait for its post-bind banner
   // before making even the first request, so a bind failure cannot hit a peer.
   const reservation = createServer()
@@ -88,8 +88,10 @@ async function withService(dir, run) {
   const { port } = reservation.address()
   await new Promise(resolve => reservation.close(resolve))
   const address = loopback + ':' + port
+  const config = options(dir, address)
+  if (adminLogin) config.env.QY_ADMIN_LOGIN = adminLogin
   const child = spawn(binary, ['serve'], {
-    ...options(dir, address), stdio: ['ignore', 'pipe', 'pipe']
+    ...config, stdio: ['ignore', 'pipe', 'pipe']
   })
   // Only the fixed readiness banner is allowed. Do not echo or persist any logs.
   let output = '', unexpectedLog = false
@@ -456,8 +458,16 @@ async function exercise(source, restored) {
   stage = '异目录恢复与历史数据回读'
   cli(restored, 'check')
   await withService(restored, async send => {
+    const operator = client(send, secrets)
+    check((await operator('/session?portal=ops')).adminLogin === 'password', '运营登录策略未生效')
+    await operator('/login', { ...ops, password: token() }, 401)
+    check((await operator('/login', ops)).user.role === 'admin', '恢复后无法仅用密码登录运营账号')
+    check((await operator('/admin/plans')).plans.length > 0, '恢复后无运营权限')
+    await operator('/logout', {})
+    await operator('/admin/plans', undefined, 401)
     const user = client(send, secrets)
     await user('/login', customer)
+    await user('/admin/plans', undefined, 403)
     await verifyActive(user, order, links, usedBytes)
     const { tickets } = await user('/tickets')
     const { orders } = await user('/orders')
@@ -468,7 +478,7 @@ async function exercise(source, restored) {
     const member = client(send, secrets)
     await member('/login', managed.identity)
     await verifyDisabled(send, member, managed.paths)
-  })
+  }, 'password')
 }
 
 async function main() {

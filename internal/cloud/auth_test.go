@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ const (
 // Keep secrets out of failure messages, even when the handler returns unexpected data.
 type authReply struct {
 	User         *Actor
+	AdminLogin   string
 	RecoveryCode string
 	Sessions     []struct {
 		ID, Device           string
@@ -188,6 +190,78 @@ func TestAuthPasswordRevokesOtherSessions(t *testing.T) {
 	authCall(t, a, "recover", map[string]string{"email": authEmail, "password": authPass, "recoveryCode": out.RecoveryCode}, nil, 401)
 	authCall(t, a, "login", authCredentials(authEmail), nil, 401)
 	authCall(t, a, "login", map[string]string{"email": authEmail, "password": change["password"]}, nil, 200)
+}
+
+func TestAuthPasswordOnlyAdmin(t *testing.T) {
+	cfg := Config{Database: filepath.Join(t.TempDir(), "admin.db"), Origin: "https://site.example.test", Key: [32]byte{7}}
+	a, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
+	if err = a.BootstrapAdmin(authEmail, authPass, seed); err != nil {
+		t.Fatal(err)
+	}
+	_, member := authCall(t, a, "register", authCredentials("person@example.test"), nil, 200)
+	admin := authCredentials(authEmail)
+	authCall(t, a, "login", admin, nil, 401)
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.AdminLogin = "password"
+	a, err = OpenExisting(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, _ := authCall(t, a, "session?portal=ops", nil, nil, 200)
+	if guest.User != nil || guest.AdminLogin != "password" {
+		t.Fatal("wrong sign-in mode")
+	}
+	invalid := authCredentials(authEmail)
+	invalid["password"] = "wrong-example-password"
+	if _, cookie := authCall(t, a, "login", invalid, nil, 401); cookie != nil {
+		t.Fatal("accepted wrong password")
+	}
+	authCall(t, a, "admin/orders", nil, member, 403)
+	reply, first := authCall(t, a, "login", admin, nil, 200)
+	if first == nil || reply.User == nil || reply.User.Role != "admin" || first.MaxAge != 8*3600 || !first.Secure || !first.HttpOnly || first.SameSite != http.SameSiteStrictMode {
+		t.Fatal("password login lost role, cookie protections or lifetime")
+	}
+	authCall(t, a, "admin/orders", nil, first, 200)
+	_, other := authCall(t, a, "login", admin, nil, 200)
+	authCall(t, a, "logout", map[string]string{}, first, 200)
+	authCall(t, a, "admin/orders", nil, first, 401)
+	authCall(t, a, "admin/orders", nil, other, 200)
+	authCall(t, a, "password", map[string]string{"oldPassword": authPass, "password": "updated-test-pass"}, other, 401)
+	authCall(t, a, "recover", map[string]string{"email": authEmail, "password": authPass, "recoveryCode": ""}, nil, 401)
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.AdminLogin = "totp"
+	strict, err := OpenExisting(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer strict.Close()
+	authCall(t, strict, "admin/orders", nil, other, 401)
+	session, _ := authCall(t, strict, "session?portal=ops", nil, member, 200)
+	if session.AdminLogin != "totp" || session.User == nil || session.User.Role != "user" {
+		t.Fatal("policy rollback affected customer")
+	}
+	authCall(t, strict, "login", admin, nil, 401)
+	strict.now = func() time.Time { return time.Unix(1111111109, 0) }
+	admin["otp"] = "081804"
+	authCall(t, strict, "login", admin, nil, 200)
+}
+
+func TestAuthRejectsUnknownAdminLogin(t *testing.T) {
+	app, err := Open(Config{Database: filepath.Join(t.TempDir(), "invalid.db"), Origin: "https://site.example.test", Key: [32]byte{7}, AdminLogin: "pasword"})
+	if err == nil {
+		app.Close()
+		t.Fatal("unknown sign-in policy silently accepted")
+	}
 }
 
 func TestAuthAdminRequiresFreshOTP(t *testing.T) {

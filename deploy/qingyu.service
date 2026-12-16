@@ -8,6 +8,7 @@ StartLimitBurst=6
 User=qingyu
 Group=qingyu
 EnvironmentFile=/etc/qingyu/site.env
+Environment=QY_ADMIN_LOGIN=password
 WorkingDirectory=/opt/qingyu/current
 ExecStart=/opt/qingyu/current/qingyu serve
 StateDirectory=qingyu

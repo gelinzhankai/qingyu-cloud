@@ -118,13 +118,15 @@ export function gate(content) {
   return `<main class="entry"><div class="door">${brand}${message}${content}</div></main>`
 }
 
-export function login() {
-  return gate(`<h1>运营登录</h1><p>使用管理员账号和验证器登录。</p>
+export function login(passwordOnly = false) {
+  const intro = passwordOnly ? '使用运营邮箱和密码登录。' : '使用管理员账号和验证器登录。'
+  const verification = passwordOnly ? '' : `<label>动态验证码<input name="otp" type="text" inputmode="numeric" autocomplete="one-time-code"
+        maxlength="6" pattern="[0-9]{6}" placeholder="验证器中的 6 位数字" required></label>`
+  return gate(`<h1>运营登录</h1><p>${intro}</p>
     <form id="login" method="post">
-      <label>管理员邮箱<input name="email" type="email" autocomplete="username" required spellcheck="false"></label>
+      <label>运营邮箱<input name="email" type="email" autocomplete="username" autocapitalize="none" autocorrect="off" required spellcheck="false"></label>
       <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-      <label>动态验证码<input name="otp" type="text" inputmode="numeric" autocomplete="one-time-code"
-        maxlength="6" pattern="[0-9]{6}" placeholder="验证器中的 6 位数字" required></label>
+      ${verification}
       <button type="submit" class="primary">登录运营中心 ${icon('arrow-right', 18)}</button>
     </form><a class="link" href="/account/">前往用户中心 ${icon('chevron-right', 16)}</a>`)
 }
