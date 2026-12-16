@@ -34,9 +34,9 @@ async function open(t, query = '', routes = {}) {
     '/plans': { plans }, '/info': info, '/tickets': { tickets: [] }, '/sessions': { sessions: [] }, ...routes
   }
   const calls = []
-  const request = async (path, body) => {
+  const request = async (path, body, options) => {
     const endpoint = body === undefined ? path : 'POST ' + path
-    calls.push({endpoint, body})
+    calls.push({endpoint, body, expectedUserId: options?.expectedUserId})
     const response = responses[endpoint]
     if (!response) throw error(500, '没有定义此请求 ' + endpoint)
     if (response instanceof Error) throw response
@@ -90,7 +90,7 @@ test('注册按 UTF-8 字节校验密码，保存一次性恢复码后继续申�
   await ui.click('注册账号')
   await ui.submit({...credentials, password: '短密码', confirmPassword: '短密码'})
   assert.equal(ui.posts('/register').length, 0)
-  assert.match(ui.content(), /字节/)
+  assert.match(ui.content(), /再加 1 个英文字母/)
   await ui.submit({...credentials, password: '四个汉字', confirmPassword: '四个汉字'})
   assert.deepEqual(ui.posts('/register'), [{email: user.email, password: '四个汉字'}])
   assert.match(ui.content(), /恢复码/)
@@ -479,4 +479,149 @@ test('提交回复时连接中断，刷新核对已送达消息后不保留重�
   assert.match(ui.content('.messages'), /新说明/)
   assert.equal(ui.find('textarea').value, '')
   assert.equal(ui.posts('/tickets/t1/reply').length, 1)
+})
+
+
+test('订单历史按游标加载更早记录，网络错误允许重试，展开旧单仍能刷新', async t => {
+  const first = {...order, status: 'cancelled'}
+  const old = {...order, id: 'older', plan: light, status: 'rejected', note: '上一笔已退回'}
+  const path = '/orders?before=a%2Fb%2Bc%3D'
+  const ui = await open(t, '?view=orders', {
+    '/orders': {orders: [first], nextCursor: 'a/b+c='},
+    [path]: error(503,'暂时无法读取')
+  })
+  await ui.click('加载更早')
+  assert.match(ui.content(), /暂时无法读取/)
+  assert.equal(ui.all('.order-row').length, 1)
+  ui.responses[path] = {orders: [first,old], nextCursor: ''}
+  await ui.click('加载更早')
+  assert.equal(ui.all('.order-row').length, 2)
+  assert.doesNotMatch(ui.content(), /加载更早/)
+  ui.all('.order-row').at(-1).click()
+  await tick()
+  assert.match(ui.content(), /上一笔已退回/)
+  await ui.click('刷新')
+  assert.match(ui.content(), /上一笔已退回/)
+})
+
+test('工单翻页保留草稿，旧工单能打开和回复，末页没有加载按钮', async t => {
+  const item = {id:'t0', subject:'新问题', status:'open', createdAt:now, updatedAt:now, messages:[{body:'原文',by:'user',createdAt:now}]}
+  const older = {...item,id:'t1',subject:'之前的问题'}
+  const ui = await open(t, '?view=support', {
+    '/tickets': {tickets:[item],nextCursor:'older+t'},
+    '/tickets?before=older%2Bt': {tickets:[older],nextCursor:''},
+    'POST /tickets/t1/reply': {ticket:{...older,messages:[...older.messages,{body:'继续追问',by:'user',createdAt:now}]}}
+  })
+  ui.find('textarea').value='尚未发出'
+  await ui.click('加载更早')
+  assert.equal(ui.find('textarea').value,'尚未发出')
+  assert.equal(ui.all('.ticket-row').length,2)
+  assert.doesNotMatch(ui.content(),/加载更早/)
+  ui.all('.ticket-row').at(-1).click()
+  await tick()
+  await ui.submit({body:'继续追问'})
+  assert.match(ui.content(), /之前的问题.*继续追问/)
+  await ui.click('返回工单列表')
+  assert.equal(ui.find('textarea').value,'尚未发出')
+})
+
+test('成功状态码的损坏响应会先核对工单，已送达内容不重复提交', async t => {
+  const item = {id:'t1',subject:'提交确认',status:'open',createdAt:now,updatedAt:now,
+    messages:[{body:'是否送达',by:'user',createdAt:now}]}
+  const ui = await open(t,'?view=support',{'POST /tickets':error(200,'响应不完整','invalid_response')})
+  ui.responses['/tickets'] = {tickets:[item]}
+  await ui.submit({subject:item.subject,body:'是否送达'})
+  assert.equal(ui.find('textarea').value, '')
+  assert.match(ui.content('.ticket-list'), /提交确认/)
+  assert.equal(ui.posts('/tickets').length,1)
+})
+
+test('下单响应不完整时自动核对订单，不会重新提交', async t => {
+  const ui = await open(t,'?plan=plus',{'POST /orders':error(200,'响应不完整','invalid_response')})
+  ui.responses['/orders'] = {orders:[order]}
+  await ui.click('提交申请')
+  assert.match(ui.content(),/待审核/)
+  assert.doesNotMatch(ui.content(),/提交申请/)
+  assert.equal(ui.posts('/orders').length,1)
+})
+
+test('注册时根据实际密码长度给中文反馈，避免把汉字按一个英文字母计算', async t => {
+  const ui = await open(t,'',{'/session':{user:null}})
+  await ui.click('注册账号')
+  const input = ui.find('input[name=password]')
+  for (const [value, want] of [['短密码', /再加 1 个英文字母/], ['短密码a', /长度合适/], ['a'.repeat(129), /过长/]]) {
+    input.value = value
+    input.dispatchEvent(new ui.window.Event('input',{bubbles:true}))
+    assert.match(ui.content(), want)
+  }
+  assert.doesNotMatch(ui.content(), /UTF-8/)
+})
+
+
+test('旧工单刷新掉出第一页时，回复草稿不进入新建表单，加载后仍归原工单', async t => {
+  const item = {id: 'original', subject:'旧工单', status:'open', createdAt:now, updatedAt:now,
+    messages:[{body:'原始消息',by:'user',createdAt:now}]}
+  const newer = {...item,id:'other',subject:'另一条工单'}
+  const ui = await open(t, '?view=support', {'/tickets':{tickets:[item]}})
+  ui.find('input[name=subject]').value = '新建工单的标题'
+  ui.find('textarea').value = '新建工单的草稿'
+  ui.find('.ticket-row').click()
+  await tick()
+  ui.find('textarea').value = '仅属于旧工单的回复'
+  ui.responses['/tickets'] = {tickets:[newer],nextCursor:'more'}
+  ui.responses['/tickets?before=more'] = {tickets:[item]}
+  await ui.click('刷新')
+  assert.equal(ui.find('form[data-form=ticket]'), null)
+  assert.equal(ui.find('textarea'), null)
+  await ui.click('加载更早')
+  assert.equal(ui.find('textarea').value, '仅属于旧工单的回复')
+  assert.equal(ui.find('input[name=subject]'), null)
+  await ui.click('返回工单列表')
+  assert.equal(ui.find('input[name=subject]').value,'新建工单的标题')
+  assert.equal(ui.find('textarea').value,'新建工单的草稿')
+})
+
+for (const signal of ['focus','qy-session-change']) {
+  test('同源窗口换号由 ' + signal + ' 通知，身份确认前隐藏内容，之后清除旧草稿', async t => {
+    const ui = await open(t,'?view=support')
+    ui.find('textarea').value = '不可共享的草稿'
+    let resolve
+    const pending = new Promise(done => {resolve = done})
+    ui.responses['/session'] = () => pending
+    ui.window.dispatchEvent(new ui.window.Event(signal))
+    assert.equal(ui.find('#account').inert,true)
+    resolve({user:{...user,id:'u2',email:'another@example.test'}})
+    await tick()
+    assert.match(ui.content('body'), /another@example.test/)
+    assert.doesNotMatch(ui.content('body'), /reader@example.test/)
+    assert.equal(ui.find('textarea').value, '')
+    assert.equal(ui.find('#account').inert,false)
+    assert.equal(ui.posts('/tickets').length,0)
+  })
+}
+
+test('写入前要求匹配当前账号，401 account_changed 后跳转新身份并移除过期草稿', async t => {
+  const ui = await open(t,'?view=support',{'POST /tickets': error(401,'登录账号已变更','account_changed')})
+  ui.responses['/session'] = {user:{...user,id:'second',email:'different@example.test'}}
+  await ui.submit({subject:'草稿提交',body:'不能转交新账户'})
+  assert.equal(ui.calls.find(c => c.endpoint==='POST /tickets').expectedUserId, 'u1')
+  assert.match(ui.content('body'), /different@example.test/)
+  assert.doesNotMatch(ui.content('body'), /reader@example.test/)
+  assert.equal(ui.find('textarea').value, '')
+  assert.equal(ui.posts('/tickets').length,1)
+})
+
+test('回复返回错误的工单编号时不展示其他内容，重新读取当前工单并保留未送达草稿', async t => {
+  const item = {id:'owned',subject:'本人记录',status:'open',createdAt:now,updatedAt:now,
+    messages:[{body:'原始消息',by:'user',createdAt:now}]}
+  const ui = await open(t,'?view=support',{
+    '/tickets':{tickets:[item]},'POST /tickets/owned/reply':{ticket:{...item,id:'other',subject:'不应展示的记录'}}
+  })
+  ui.find('.ticket-row').click()
+  await tick()
+  await ui.submit({body:'需要补充'})
+  assert.doesNotMatch(ui.content(), /不应展示的记录/)
+  assert.match(ui.content(), /本人记录/)
+  assert.equal(ui.find('textarea').value, '需要补充')
+  assert.equal(ui.posts('/tickets/owned/reply').length,1)
 })

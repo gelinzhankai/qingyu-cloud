@@ -94,7 +94,7 @@ function orderDetail(order, period) {
       ${link('orders', '返回订单记录', 'sub-link', 'arrow-left')}${refresh()}</div></div>`
 }
 
-export function ordersPage({orders, detail, subscription: sub}) {
+export function ordersPage({orders, detail, subscription: sub, nextCursor}) {
   const selected = orders.find(o => o.id === detail)
   if (selected) return orderDetail(selected, sub.periods.find(p => p.orderId === detail))
   const heading = `<div class="welcome">${title('订单记录', '查看开通、续费与换档的处理进度。')}${refresh()}</div>`
@@ -104,5 +104,6 @@ export function ordersPage({orders, detail, subscription: sub}) {
       <span>${icon('receipt')}</span><span><b>${kinds[kind]} · ${esc(plan.name)} ${esc(plan.gb)} GB / 月</b><small>${stamp(createdAt)}</small></span>
       <strong>${money(plan.priceFen)}</strong>${badge(phases[status], status === 'delivered' ? 'good' : ['pending','approved'].includes(status) ? 'wait' : '')}
       ${icon('chevron-right')}</button>`).join('')}</div>
+    ${nextCursor ? action('older', '加载更早', 'ghost older', 'chevron-down') : ''}
     <p class="footnote">金额为申请时的参考月价，实际支付为零。</p>`
 }

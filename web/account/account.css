@@ -209,16 +209,17 @@ h1,h2,.notice span,.order-row b,.plan-name,.sheet p,.sheet strong,.status-list b
 .waiting svg{animation:turn 1.65s linear infinite;color:var(--accent)}
 .waiting button svg{color:inherit;animation:none}
 @keyframes turn{to{transform:rotate(360deg)}}
-.door{width:min(410px,100% - 44px);padding-block:clamp(15px,5svh,80px) 62px;animation:arrive .24s ease-out both}
+.door{width:min(448px,100% - 44px);padding-block:clamp(12px,3.7svh,64px) 52px;animation:arrive .24s ease-out both}
 .door h1{font-size:clamp(31px,3.3cqw,41px);letter-spacing:-.04em;margin:14px 0 8px}
 .door>img{transform:rotate(11deg)}
-.door>p{font-size:15px}
+.door>p{font-size:17px;color:#505c71}
+.door .mini{font-size:15px;color:#505c71}
 .door .fields{margin:30px 0 10px}
 .door .primary{min-height:50px;font-size:16px}
 .door>.primary{margin-top:25px;width:100%}
 .door .actions{margin-top:26px;justify-content:center}
 .auth-links{display:flex;justify-content:space-between;gap:20px}
-.auth-links button{font-size:14px}
+.auth-links button{font-size:16px}
 .auth-note{margin-top:16px;color:#2b4b8b}
 .fields{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;text-align:left;margin:24px 0}
 .fields label,.client{display:grid;grid-template-columns:minmax(0,1fr);font-size:14px;gap:8px;font-weight:550}
@@ -229,6 +230,11 @@ h1,h2,.notice span,.order-row b,.plan-name,.sheet p,.sheet strong,.status-list b
 .fields textarea{resize:vertical;min-height:90px}
 .fields small,.sessions small,.ticket-row small,.guide-note small{font-weight:400;color:var(--muted);font-size:13px;line-height:1.65}
 .fields small{margin-top:-10px}
+.door .fields label{font-size:16px}
+.password-help{margin-top:-9px}
+.fields .password-help small,.password-help output{display:block;margin:0;color:#525e72;font-size:15px;line-height:1.65}
+.password-help output:not(:empty){color:#244eaa;margin-top:3px}
+.older{display:flex;margin:22px auto 0;font-size:14px}
 .fields input:focus,.fields textarea:focus,select:focus,dialog input:focus{outline:0;box-shadow:0 0 0 3px #2350ed18;border-color:#426bfa}
 .fields input::placeholder,.fields textarea::placeholder{font-size:14px;color:#778194}
 .fields .actions{margin:0}
@@ -358,7 +364,9 @@ button.notice:hover{border-color:#9db8ff}
  .entry-header{height:68px;width:calc(100% - 36px)}
  .entry-header .brand{font-size:19px;gap:5px}
  .entry-header .sub-link{font-size:14px}
- .door>p{font-size:14px}
+ .door>p{font-size:15px}
+ .door .fields label,.auth-links button{font-size:15px}
+ .fields .password-help small,.password-help output{font-size:14px}
  .door>img{width:58px;height:58px}
  .door .fields{margin-top:22px}
  dialog{padding:45px 22px 24px}

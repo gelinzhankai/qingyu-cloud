@@ -120,9 +120,16 @@ function ticketView(ticket) {
   </div>`
 }
 
-export function support({tickets, detail}) {
+export function support({tickets, detail, nextCursor}) {
   const selected = tickets.find(item => item.id === detail)
   if (selected) return ticketView(selected)
+  if (detail) {
+    return `<div class="narrow">${title('暂未找到这条工单', nextCursor
+      ? '记录顺序可能有变化。可以继续加载更早的工单，未发送的回复会留在原工单里。'
+      : '已读取的工单中没有这条记录。请刷新列表，或返回工单列表查看。')}
+      <div class="actions">${nextCursor ? action('older', '加载更早', 'primary', 'chevron-down') : refresh()}
+        ${link('support', '返回工单列表', 'sub-link', 'arrow-left')}</div></div>`
+  }
   const rows = tickets.map(item => `<button type="button" class="ticket-row" data-action="ticket" data-value="${esc(item.id)}">
     <span>${esc(item.subject)}<small>${stamp(item.updatedAt)}</small></span>${badge(ticketState[item.status], item.status === 'answered' ? 'good' : '')}${icon('chevron-right')}</button>`).join('')
   return `<div class="welcome">${title('帮助与工单', '把遇到的问题告诉我们，稍后可在这里查看回复。')}${link('status', '先看线路状态', 'sub-link', 'activity')}</div>
@@ -136,6 +143,7 @@ export function support({tickets, detail}) {
         </form></section>
       <section class="ticket-list"><div class="panel-title"><h2>我的工单</h2>${refresh()}</div>
         ${rows || `<div class="zero">${icon('inbox')}<p>还没有工单</p></div>`}
+        ${nextCursor ? action('older', '加载更早', 'ghost older', 'chevron-down') : ''}
         ${link('guide', '查看设备接入指南', 'link', 'arrow-right')}</section>
     </div>`
 }

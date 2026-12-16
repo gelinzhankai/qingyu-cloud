@@ -2,12 +2,23 @@ import { esc, icon } from '../shared/html.js'
 import { action, alert, badge, door, field, refresh, stamp, submit, title } from './ui.js'
 
 function passwordInput(name, label, fresh = false) {
-  return `<label>${label}<input name="${name}" type="password" autocomplete="${fresh ? 'new' : 'current'}-password" required></label>`
+  return `<label>${label}<input name="${name}" type="password" autocomplete="${fresh ? 'new' : 'current'}-password" ${fresh && name === 'password' ? 'aria-describedby="password-hint password-length"' : ''} required></label>`
 }
 function newPassword(label) {
   return `${passwordInput('password', label, true)}
-    <small>请使用 10 至 128 个 UTF-8 字节，汉字一般占 3 个字节。</small>
+    <div class="password-help"><small id="password-hint">用英文字母、数字或半角符号时，请输入 10 至 128 个字符。也可以用汉字，一个常用汉字通常占 3 个字母的位置。</small>
+      <output id="password-length" aria-live="polite"></output></div>
     ${passwordInput('confirmPassword', '再次输入密码', true)}`
+}
+
+function lengthIssue(password) {
+  const bytes = new TextEncoder().encode(password).length
+  if (bytes < 10) return `再加 ${10 - bytes} 个英文字母就够长了。`
+  if (bytes > 128) return '密码过长，请缩短后重试。'
+  return ''
+}
+export function lengthHint(password) {
+  return password ? lengthIssue(password) || '密码长度合适。' : ''
 }
 
 export function auth(mode, route, message = '', email = '') {
@@ -36,8 +47,8 @@ export function validateIdentity(form, fields) {
   if (mode === 'login') return values
   if (mode === 'password') values.oldPassword = fields.oldPassword
   if (mode === 'recover') values.recoveryCode = fields.recoveryCode.trim()
-  const bytes = new TextEncoder().encode(fields.password).length
-  if (bytes < 10 || bytes > 128) throw new Error('密码应为 10 至 128 个 UTF-8 字节。')
+  const issue = lengthIssue(fields.password)
+  if (issue) throw new Error(issue)
   if (fields.password !== fields.confirmPassword) throw new Error('两次输入的密码不一致，请重新确认。')
   return values
 }

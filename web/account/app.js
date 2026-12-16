@@ -1,6 +1,6 @@
 import { action, alert, door, shell, sidebarToggle, spinner, unavailable } from './ui.js'
-import { auth, operator, recovery, validateIdentity } from './identity.js'
-import { address, content, readPage, route } from './page.js'
+import { auth, lengthHint, operator, recovery, validateIdentity } from './identity.js'
+import { address, content, older, readPage, route } from './page.js'
 import { unfinished } from './subscription.js'
 import { compare, estimate } from './orders.js'
 import { guide, observationExpires, validateTicket } from './support.js'
@@ -10,7 +10,7 @@ function freshState() {
   return {
     user: null, compact: false, view: 'overview', device: 0, client: 1, step: 0,
     selected: '', chosen: 0, scale: 130, detail: '', requestId: '', saving: '',
-    drafts: new Map(), uncertain: new Map()
+    drafts: new Map(), uncertain: new Map(), nextCursor: '', loadedPages: 0
   }
 }
 
@@ -23,13 +23,26 @@ function requestID(crypto) {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
-export function mountAccount(root, request) {
+function interrupted(error) {
+  return error.code === 'invalid_response' && error.status >= 200 && error.status < 300
+}
+
+function receipt(condition) {
+  if (!condition) throw Object.assign(new Error('回执不完整，请重新核对。'), {status: 200, code: 'invalid_response'})
+}
+
+export function mountAccount(root, transport) {
   const doc = root.ownerDocument
   const win = doc.defaultView
   const find = selector => root.querySelector(selector)
   let state = freshState()
   let read, identityCheck, accessRequest, writing = false, timer, toastTimer
   const dialog = () => find('dialog')
+
+  function request(path, body, options = {}) {
+    if (!state.user || path === '/session') return transport(path, body, options)
+    return transport(path, body, {...options, expectedUserId: state.user.id})
+  }
 
   function notify(message) {
     const tip = find('.toast')
@@ -55,8 +68,10 @@ export function mountAccount(root, request) {
     paint(shell(state, content(state)), focus)
     const form = find('form[data-form=ticket], form[data-form=reply]')
     if (form) {
-      for (const [name, value] of Object.entries(state.drafts.get(state.detail) || {})) {
-        form.elements.namedItem(name).value = value
+      const key = form.dataset.form === 'reply' ? state.detail : ''
+      for (const [name, value] of Object.entries(state.drafts.get(key) || {})) {
+        const input = form.elements.namedItem(name)
+        if (input) input.value = value
       }
     }
     // Prevent an idle document from indefinitely showing an old observation or
@@ -79,7 +94,9 @@ export function mountAccount(root, request) {
 
   function rememberDraft() {
     const form = find('form[data-form=ticket], form[data-form=reply]')
-    if (form) state.drafts.set(state.detail, Object.fromEntries(new win.FormData(form)))
+    if (!form) return
+    const key = form.dataset.form === 'reply' ? state.detail : ''
+    state.drafts.set(key, Object.fromEntries(new win.FormData(form)))
   }
 
   // Ticket writes have no request id. If the response is lost, the user must
@@ -104,6 +121,8 @@ export function mountAccount(root, request) {
   // Keep private content hidden until its owner has been verified again.
   async function verifyOwner() {
     identityCheck?.abort()
+    accessRequest?.abort()
+    if (dialog()?.dataset.private) closeDialog(dialog())
     const check = identityCheck = new AbortController()
     const previous = state.user
     root.inert = true
@@ -111,8 +130,9 @@ export function mountAccount(root, request) {
     try {
       const {user} = await request('/session', undefined, {signal: check.signal})
       if (check.signal.aborted || previous !== state.user) return
+      if (!user && !previous) return
       if (!user) return login('会话已过期，请重新登录。')
-      if (user.id !== previous.id || user.role !== previous.role) {
+      if (user.id !== previous?.id || user.role !== previous?.role) {
         state = freshState()
         state.user = user
         return await load()
@@ -157,6 +177,7 @@ export function mountAccount(root, request) {
       render()
     } catch (error) {
       if (signal.aborted) return
+      if (!identify && error.status === 401 && error.code === 'account_changed') return load(true)
       if (error.status === 401) return login('会话已过期，请重新登录。')
       const layout = state.user ? html => shell(state, html) : door
       paint(layout(unavailable(error.message)))
@@ -169,13 +190,33 @@ export function mountAccount(root, request) {
     return load()
   }
 
+  async function loadOlder(button) {
+    if (!state.nextCursor) return
+    const owner = state
+    const {signal} = read
+    button.disabled = true
+    button.setAttribute('aria-busy', 'true')
+    try {
+      const more = await older(request, state, signal)
+      if (!button.isConnected || signal.aborted || state !== owner || writing) return
+      rememberDraft()
+      Object.assign(state, more)
+      render('[data-action=older]')
+    } catch (error) {
+      if (!signal.aborted) report(error, button)
+    } finally {
+      button.disabled = false
+      button.removeAttribute('aria-busy')
+    }
+  }
+
   function openRecord(view, record, fromList = false) {
     if (fromList) {
       rememberDraft()
       win.history.pushState(null, '', address(view))
     } else if (state.view !== view) win.history.replaceState(null, '', address(view))
     const list = view === 'orders' ? 'orders' : 'tickets'
-    state[list] = [record, ...(state[list] || []).filter(m => m.id !== record.id)]
+    if (!fromList) state[list] = [record, ...(state[list] || []).filter(m => m.id !== record.id)]
     state.view = view
     state.detail = record.id
     render()
@@ -192,11 +233,16 @@ export function mountAccount(root, request) {
   }
   function report(error, source) {
     if (!source.isConnected) return
+    if (error.status === 401 && error.code === 'account_changed') return load(true)
     if (error.status === 401 && state.user && error.code !== 'credentials') {
       login('会话已过期，请重新登录。')
       return
     }
-    if (error.status !== undefined) source.querySelectorAll('input[type=password]').forEach(input => { input.value = '' })
+    if (error.status !== undefined) {
+      source.querySelectorAll('input[type=password]').forEach(input => { input.value = '' })
+      const hint = source.querySelector('#password-length')
+      if (hint) hint.textContent = ''
+    }
     if (error.status === 403 && ['copy','qr'].includes(source.dataset.action)) {
       state.subscription.canAccess = false
       source.closest('.access')?.remove()
@@ -209,12 +255,31 @@ export function mountAccount(root, request) {
     if (conflict || (state.user && error.status === 403)) {
       area.insertAdjacentHTML('beforeend', action('refresh', '刷新', 'link', 'refresh-cw'))
     }
-    if (conflict && state.view === 'checkout') find('[data-action=apply]').disabled = true
     area.focus()
+  }
+
+  async function checkInterruptedWrite(source) {
+    const mode = source.dataset.form
+    const key = source.dataset.action
+    if (key === 'apply') {
+      state.detail = ''
+      win.history.replaceState(null, '', address('orders'))
+    }
+    if (mode === 'reply' || mode === 'ticket') rememberDraft()
+    const identity = ['register', 'recover', 'login', 'password'].includes(mode) || key === 'logout'
+    await load(identity)
+    const area = find('.feedback')
+    if (area) {
+      area.textContent = ['register','recover','password'].includes(mode)
+        ? '没有收到完整回复。若未保存新恢复码，请先尝试用新密码登录，再到账号设置修改密码，生成新的恢复码。'
+        : '没有收到完整回复，已重新读取记录。请核对最新状态后再操作。'
+      area.focus()
+    }
   }
 
   async function write(source, operation) {
     if (writing || root.inert) return
+    if (source.matches('form') && state.view === 'support' && state.uncertain.has(state.detail)) return
     writing = true
     const button = source.matches('button') ? source : source.querySelector('button[type=submit]')
     root.querySelectorAll('.feedback').forEach(el => el.replaceChildren())
@@ -223,7 +288,8 @@ export function mountAccount(root, request) {
     try {
       await operation()
     } catch (error) {
-      report(error, source)
+      if (source.isConnected && interrupted(error)) await checkInterruptedWrite(source)
+      else await report(error, source)
     } finally {
       if (button.isConnected) {
         const stale = state.view === 'checkout' && button.dataset.action === 'apply' && find('.feedback [data-action=refresh]')
@@ -243,8 +309,12 @@ export function mountAccount(root, request) {
       let result
       try {
         result = await request(path, payload)
+        const ticket = result.ticket
+        receipt(ticket?.id && Array.isArray(ticket.messages) &&
+          (mode === 'ticket' ? ticket.subject === payload.subject : ticket.id === state.detail) &&
+          ticket.messages.at(-1)?.by === 'user' && ticket.messages.at(-1)?.body === payload.body)
       } catch (error) {
-        if (form.isConnected && error.status === 0) state.uncertain.set(state.detail, payload)
+        if (form.isConnected && (error.status === 0 || interrupted(error))) state.uncertain.set(state.detail, payload)
         throw error
       }
       if (!form.isConnected) return
@@ -254,6 +324,8 @@ export function mountAccount(root, request) {
     }
     const result = await request('/' + mode, validateIdentity(form, values))
     if (!form.isConnected) return
+    if (mode === 'login' || mode === 'register') receipt(result.user?.id && result.user.email)
+    if (mode !== 'login') receipt(typeof result.recoveryCode === 'string' && result.recoveryCode.length > 0)
     form.reset()
     if (result.user) state.user = result.user
     if (mode === 'login') {
@@ -268,7 +340,7 @@ export function mountAccount(root, request) {
     const owner = state
     if (key === 'logout') {
       if (find('.drawer')) drawer(false)
-      await request('/logout', {})
+      receipt((await request('/logout', {})).ok === true)
       if (state !== owner) return
       win.history.replaceState(null, '', '/account/')
       return login('已退出登录。')
@@ -292,6 +364,7 @@ export function mountAccount(root, request) {
       state.requestId ||= requestID(win.crypto)
       const {order} = await request('/orders', {planId: plan.id, version: plan.version, requestId: state.requestId})
       if (state !== owner) return
+      receipt(order?.id && order.plan?.id === plan.id && order.plan.version === plan.version)
       openRecord('orders', order)
       return
     }
@@ -314,12 +387,14 @@ export function mountAccount(root, request) {
     const id = encodeURIComponent(value)
     if (key === 'confirm-cancel') {
       const {order} = await request('/orders/' + id + '/cancel', {})
+      receipt(order?.id === value && order.status === 'cancelled')
       if (state === owner) openRecord('orders', order)
     } else if (key === 'confirm-revoke') {
-      await request('/sessions/' + id + '/revoke', {})
+      receipt((await request('/sessions/' + id + '/revoke', {})).ok === true)
       if (state === owner) await load()
     } else if (key === 'confirm-close-ticket') {
       const {ticket} = await request('/tickets/' + id + '/close', {})
+      receipt(ticket?.id === value && ticket.status === 'closed' && Array.isArray(ticket.messages))
       if (state === owner) {
         state.drafts.delete(state.detail)
         openRecord('support', ticket)
@@ -347,6 +422,7 @@ export function mountAccount(root, request) {
         return load()
       }
       case 'retry': return load(!state.user)
+      case 'older': return loadOlder(button)
       case 'refresh':
         rememberDraft()
         return load()
@@ -397,6 +473,9 @@ export function mountAccount(root, request) {
     click(button)
   })
   root.addEventListener('input', ({target}) => {
+    if (target.name === 'password' && find('#password-length')) {
+      find('#password-length').textContent = lengthHint(target.value)
+    }
     if (target.name !== 'usage') return
     state.scale = Number(target.value)
     target.setAttribute('aria-valuetext', state.scale + ' GB')
@@ -413,6 +492,16 @@ export function mountAccount(root, request) {
     event.preventDefault()
     if (!writing) closeDialog(dialog())
   }, true)
+  win.addEventListener('focus', () => {
+    if (!doc.hidden && state.user) verifyOwner()
+  })
+  win.addEventListener('qy-session-change', () => {
+    if (!doc.hidden) verifyOwner()
+    else if (state.user) {
+      accessRequest?.abort()
+      closeDialog(dialog())
+    }
+  })
   doc.addEventListener('visibilitychange', () => {
     if (doc.hidden) {
       accessRequest?.abort()

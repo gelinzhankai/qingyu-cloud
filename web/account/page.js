@@ -31,13 +31,42 @@ export function address(view, plan) {
   return '/account/?' + new URLSearchParams(view === 'checkout' ? {plan} : {view})
 }
 
+async function historyPage(request, key, signal, earlier = {}) {
+  const before = earlier.nextCursor
+  const path = '/' + key + (before ? '?before=' + encodeURIComponent(before) : '')
+  const response = await request(path, undefined, {signal})
+  const cursor = typeof response.nextCursor === 'string' ? response.nextCursor : ''
+  const rows = [...(earlier[key] || []), ...(response[key] || [])]
+  const unique = new Map()
+  for (const row of rows) if (!unique.has(row.id)) unique.set(row.id, row)
+  return {
+    [key]: Array.from(unique.values()),
+    nextCursor: cursor !== before ? cursor : '',
+    loadedPages: (earlier.loadedPages || 0) + 1
+  }
+}
+
+export function older(request, state, signal) {
+  return historyPage(request, state.view === 'support' ? 'tickets' : 'orders', signal, state)
+}
+
 export async function readPage(request, state, signal) {
   const [, ...keys] = pages[state.view]
   const data = await Promise.all(keys.map(async key => {
+    if (key === 'orders' || key === 'tickets') {
+      let records = await historyPage(request, key, signal)
+      // A refresh of a detail may need the already visited pages. A reply can
+      // also have moved that ticket to the front since it was opened.
+      while (state.detail && !signal.aborted && records.nextCursor && records.loadedPages < state.loadedPages &&
+        !records[key].some(record => record.id === state.detail)) {
+        records = await historyPage(request, key, signal, records)
+      }
+      return records
+    }
     const response = await request('/' + key, undefined, {signal})
-    return [key, ['subscription','info'].includes(key) ? response : response[key] ?? []]
+    return {[key]: ['subscription','info'].includes(key) ? response : response[key] ?? []}
   }))
-  const page = Object.fromEntries(data)
+  const page = Object.assign({}, ...data)
   if (page.plans) {
     page.plans = page.plans.filter(p => p.active).sort((a, b) => a.gb - b.gb)
     if (state.view === 'plans' && !page.plans.some(p => p.id === state.selected)) {
