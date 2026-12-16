@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate as settle } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
+import { api } from '../web/shared/api.js'
 
 const admin = { id: 'admin-1', email: 'operator@example.org', role: 'admin' }
 const member = { id: 'user-1', email: 'member@example.org', role: 'user' }
@@ -402,4 +403,196 @@ test('运营 · 工单草稿仅在当前会话按工单保留，刷新列表不�
   assert.equal(ui.find('[name=body]').value, '')
   assert.equal(ui.writes().length, 0)
   assert.equal(ui.doc.defaultView.localStorage.length + ui.doc.defaultView.sessionStorage.length, 0)
+})
+
+test('运营 · 提交中切回页面仍立即核验身份，旧会话的提交回包不能恢复私密数据', async t => {
+  const pending = Promise.withResolvers()
+  const ui = await open(t, {
+    '/admin/tickets': { tickets: [ticket] },
+    '/admin/tickets/ticket-1/reply': () => pending.promise
+  })
+  await ui.visit('tickets')
+  await ui.action('expand')
+  ui.input('body', '旧会话的答复')
+  await ui.click('[type=submit]')
+  ui.server['/session'] = { user: member }
+  Object.defineProperty(ui.doc, 'visibilityState', { value: 'visible' })
+  ui.doc.dispatchEvent(new ui.doc.defaultView.Event('visibilitychange'))
+  await settle()
+  assert.match(ui.text(), /无运营权限/)
+  pending.resolve({ ticket: { ...ticket, status: 'answered' } })
+  await settle()
+  assert.equal(ui.root.querySelector('aside'), null)
+  assert.doesNotMatch(ui.text(), /operator@example.org|连接失败|旧会话的答复/)
+})
+
+test('运营 · 切回时提交未完成，提交结束后再次排除身份已切换', async t => {
+  const pending = Promise.withResolvers()
+  const ui = await open(t, {
+    '/admin/orders': { orders: [order] },
+    '/admin/orders/order-1/review': () => pending.promise
+  })
+  await ui.action('expand')
+  await ui.action('approve')
+  await ui.action('confirm')
+  Object.defineProperty(ui.doc, 'visibilityState', { value: 'visible' })
+  ui.doc.dispatchEvent(new ui.doc.defaultView.Event('visibilitychange'))
+  await settle()
+  ui.server['/session'] = { user: null }
+  pending.resolve({ order: { ...order, status: 'approved' } })
+  await settle()
+  assert.ok(ui.find('[name=otp]'))
+  assert.doesNotMatch(ui.text(), /member@example.org|order-1/)
+})
+
+test('运营 · 200 的响应正文中断后必须重查工单，已送达的回复不能重提', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{"ticket":', { status: 200 }))
+  const ui = await open(t, {
+    '/admin/tickets': { tickets: [ticket] },
+    '/admin/tickets/ticket-1/reply': body => api('/admin/tickets/ticket-1/reply', body)
+  })
+  await ui.visit('tickets')
+  await ui.action('expand')
+  ui.input('body', '已核验此问题')
+  await ui.click('[type=submit]')
+  assert.equal(ui.root.querySelector('[name=body]'), null)
+  assert.match(ui.text(), /核对提交结果/)
+  ui.server['/admin/tickets'] = { tickets: [{ ...ticket, status: 'answered',
+    messages: [...ticket.messages, { by: 'admin', body: '已核验此问题', createdAt: 1735660810 }] }] }
+  await ui.click('#panel [data-act=retry]')
+  await ui.action('expand')
+  assert.equal(ui.find('[name=body]').value, '')
+  assert.equal(ui.writes().length, 1)
+})
+
+test('运营 · 登录 2xx 正文异常时先核对会话，不要求再次使用动态码', async t => {
+  const ui = await open(t, {
+    '/session': { user: null },
+    '/login': Object.assign(failure(204, '响应不完整'), { code: 'invalid_response' })
+  })
+  ui.input('email', admin.email)
+  ui.input('password', 'sample-pass!')
+  ui.input('otp', '012345')
+  await ui.click('[type=submit]')
+  assert.equal(ui.root.querySelector('[name=password]'), null)
+  ui.server['/session'] = { user: admin }
+  await ui.action('retry')
+  assert.equal(ui.find('h1').textContent, '申请审核')
+  assert.equal(ui.writes().length, 1)
+})
+
+test('运营 · 单独修正过期说明不会被当作复测，预览明确保留原核验时间', async t => {
+  const ui = await open(t, { '/admin/info': body => body ? { ...body, version: 10 } : info })
+  await ui.visit('info')
+  ui.input('apps-0-detail', '补充旧记录中的核验范围')
+  await ui.click('[type=submit]')
+  assert.match(ui.find('[data-changes]').textContent, /保留原核验时间/)
+  assert.match(ui.find('[data-changes]').textContent, /待核验/)
+  await ui.action('confirm')
+  assert.equal(ui.writes()[0][1].apps[0].checkedAt, 1735660800)
+  assert.match(ui.find('[name=apps-0-detail]').closest('.service').textContent, /已过期/)
+})
+
+test('运营 · 订单按已加载条数显示，追加早期记录时保留筛选和备注，支持审核旧订单', async t => {
+  const older = { ...order, id: 'second', email: 'second@example.org', createdAt: 1720000000 }
+  const ui = await open(t, {
+    '/admin/orders': { orders: [order], nextCursor: 'a+b/c=1' },
+    '/admin/orders?before=a%2Bb%2Fc%3D1': { orders: [older], nextCursor: '' },
+    '/admin/orders/second/review': { order: { ...older, status: 'rejected' } }
+  })
+  assert.match(ui.text(), /已加载 1 条/)
+  assert.match(ui.text(), /筛选.*已加载/)
+  await ui.action('expand')
+  ui.input('note', '留在第一笔的说明')
+  ui.input('search', 'second')
+  await ui.action('more')
+  assert.equal(ui.find('[name=note]').value, '留在第一笔的说明')
+  assert.equal(ui.find('[name=search]').value, 'second')
+  assert.match(ui.text(), /已加载 2 条/)
+  assert.equal(ui.root.querySelectorAll('article:not([hidden])').length, 1)
+  assert.equal(ui.root.querySelector('[data-act=more]'), null)
+  await ui.click('article:not([hidden]) [data-act=expand]')
+  await ui.action('reject')
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes(), [['/admin/orders/second/review', { decision: 'reject', note: '' }]])
+})
+
+test('运营 · 工单翻页不重复追加，保留草稿，旧工单可回复，兼容无下一页字段', async t => {
+  const older = { ...ticket, id: 'ticket-2', subject: '上周的问题' }
+  const flight = Promise.withResolvers()
+  const ui = await open(t, {
+    '/admin/tickets': { tickets: [ticket], nextCursor: 'a b' },
+    '/admin/tickets?before=a%20b': () => flight.promise,
+    '/admin/tickets?before=next': { tickets: [{ ...ticket, id: 'ticket-3' }] },
+    '/admin/tickets/ticket-2/reply': { ticket: { ...older, status: 'answered' } }
+  })
+  await ui.visit('tickets')
+  await ui.action('expand')
+  ui.input('body', '当前回复草稿')
+  await ui.action('more')
+  await ui.action('more')
+  assert.equal(ui.calls.filter(([url]) => url.endsWith('a%20b')).length, 1)
+  flight.resolve({ tickets: [ticket, older], nextCursor: 'next' })
+  await settle()
+  assert.equal(ui.find('[name=body]').value, '当前回复草稿')
+  assert.equal(ui.root.querySelectorAll('article').length, 2)
+  await ui.action('more')
+  assert.equal(ui.root.querySelectorAll('article').length, 3)
+  assert.equal(ui.root.querySelector('[data-act=more]'), null)
+  await ui.click('[data-index="1"]')
+  assert.equal(ui.find('[name=body]').value, '')
+  ui.input('body', '早期答复')
+  await ui.click('[type=submit]')
+  assert.deepEqual(ui.writes(), [['/admin/tickets/ticket-2/reply', { body: '早期答复' }]])
+})
+
+test('运营 · 翻页失败保留原有列表和可重试入口，身份过期时立即清除列表', async t => {
+  const ui = await open(t, {
+    '/admin/orders': { orders: [order], nextCursor: 'more' },
+    '/admin/orders?before=more': failure(503, '稍后再试')
+  })
+  await ui.action('more')
+  assert.match(ui.text(), /稍后再试/)
+  assert.match(ui.text(), /member@example.org/)
+  ui.server['/admin/orders?before=more'] = failure(401, '会话失效')
+  await ui.action('more')
+  assert.equal(ui.root.querySelector('aside'), null)
+  assert.doesNotMatch(ui.text(), /member@example.org/)
+})
+
+test('运营 · 游标失效提示刷新，早期订单的延迟回包不覆盖新页面', async t => {
+  const pending = Promise.withResolvers()
+  const ui = await open(t, {
+    '/admin/orders': { orders: [order], nextCursor: 'older' },
+    '/admin/orders?before=older': failure(400, '无效分页位置'),
+    '/admin/plans': { plans: [plan] }
+  })
+  await ui.action('more')
+  assert.match(ui.find('#panel').textContent, /刷新/)
+  await ui.click('header [data-act=retry]')
+  ui.server['/admin/orders?before=older'] = () => pending.promise
+  await ui.action('more')
+  await ui.visit('plans')
+  pending.resolve({ orders: [{ ...order, id: 'late' }] })
+  await settle()
+  assert.equal(ui.find('h1').textContent, '套餐设置')
+  assert.doesNotMatch(ui.text(), /member@example.org/)
+})
+
+test('运营 · 写入收到结构错误或指向别的工单的回执，拒绝套用并要求核对', async t => {
+  const ui = await open(t, {
+    '/admin/tickets': { tickets: [ticket] },
+    '/admin/tickets/ticket-1/reply': { ticket: { ...ticket, id: 'other', subject: '另一张工单', status: 'answered' } },
+    '/logout': {}
+  })
+  await ui.visit('tickets')
+  await ui.action('expand')
+  ui.input('body', '核验消息')
+  await ui.click('[type=submit]')
+  assert.match(ui.text(), /核对提交结果/)
+  assert.doesNotMatch(ui.text(), /另一张工单/)
+  await ui.action('logout')
+  assert.equal(ui.root.querySelector('aside'), null)
+  assert.equal(ui.root.querySelector('[name=otp]'), null)
+  assert.match(ui.text(), /核对提交结果/)
 })

@@ -12,16 +12,19 @@ const categories = {
   }
 }
 
+function isExpired({ status, checkedAt }, group) {
+  const age = Date.now() / 1000 - checkedAt
+  return status !== 'unknown' && (!checkedAt || age < 0 || age >= categories[group].ttl)
+}
+
 function serviceRow(item, group, index) {
   const key = group + '-' + index
-  const { labels, ttl } = categories[group]
+  const { labels } = categories[group]
   const { name, status, detail, checkedAt } = item
-  const age = Date.now() / 1000 - checkedAt
-  const expired = status !== 'unknown' && (!checkedAt || age < 0 || age >= ttl)
   return `<div class="service">
     <div><strong>${esc(name)}</strong>
       <small>${checkedAt ? dateTime(checkedAt) : '暂无核验记录'}</small>
-      ${expired ? '<small class="expired">已过期，对外显示待核验</small>' : ''}
+      ${isExpired(item, group) ? '<small class="expired">已过期，对外显示待核验</small>' : ''}
     </div>
     <select aria-label="${esc(name)}记录状态" name="${key}-status">
       ${Object.entries(labels).map(([value, text]) =>
@@ -36,7 +39,7 @@ function serviceRow(item, group, index) {
 function editor(data) {
   return `<form method="post" class="publication">
     <label>对外公告（最多 500 字）<textarea rows="3" name="notice" placeholder="留空则不显示公告">${esc(data.notice)}</textarea></label>
-    <p>状态或说明有变动时会更新核验时间。若复测结果未变，可勾选“已复测”。说明最多 160 字。</p>
+    <p>仅修改说明会保留原核验时间。更新状态或勾选“已复测”才会重新计时。说明最多 160 字。</p>
     ${Object.entries(categories).map(([group, { title, duration }]) => `
       <section><h2>${title}</h2><p>核验结果有效期为 ${duration}，过期后对外显示待核验。</p>
         ${data[group].map((item, i) => serviceRow(item, group, i)).join('')}
@@ -72,8 +75,10 @@ function readChanges(form, data) {
       if ([...detail].length > 160) throw Error(old.name + '的说明不能超过 160 字。')
       if (old.status !== status || old.detail !== detail || recheck) {
         const describe = (state, text) => labels[state] + (text ? ' · ' + text : '')
+        const timing = recheck ? '已复测，更新核验时间' : old.status !== status ? '更新核验时间'
+          : isExpired(old, group) ? '保留原核验时间，对外仍显示待核验' : '保留原核验时间'
         changes.push(compare(old.name, describe(old.status, old.detail),
-          describe(status, detail) + (recheck ? '（已复测）' : '')))
+          describe(status, detail) + '（' + timing + '）'))
       }
       return { ...old, status, detail, checkedAt: recheck ? -1 : old.checkedAt }
     })

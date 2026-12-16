@@ -145,6 +145,10 @@ article {border-bottom: 1px solid var(--line)}
 /* Queues and activity history */
 .filters {display: flex; align-items: center; flex-wrap: wrap; margin-bottom: 26px; gap: 12px}
 .filters output {margin-left: auto; font-size: 13px; color: var(--muted)}
+.filters:has(+ .scope) {margin-bottom: 10px}
+.scope {margin-bottom: 22px; font-size: 13px}
+.more {margin-top: 24px; text-align: center}
+.more p {margin-top: 8px; font-size: 14px}
 .filters select {width: auto; min-width: 142px; font-size: 15px}
 .search {position: relative; width: min(340px, 100%)}
 .search svg {position: absolute; top: calc(50% - 9px); left: 13px; color: var(--muted)}

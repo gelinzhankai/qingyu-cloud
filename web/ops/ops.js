@@ -7,6 +7,30 @@ import { info } from './info.js'
 
 const renderers = { orders, plans, tickets, info, audit }
 
+// Do not apply an incomplete or unrelated mutation result to the operator's current row.
+function confirmsWrite(path, body, result) {
+  if (!result || typeof result !== 'object') return false
+  if (path === '/logout') return result.ok === true
+  if (path === '/login') return !!result.user?.id && !!result.user.email && ['user', 'admin'].includes(result.user.role)
+  if (path === '/admin/info') {
+    return Number.isSafeInteger(result.version) && result.version > body.version && typeof result.notice === 'string' &&
+      ['lines', 'apps'].every(group => Array.isArray(result[group]) && result[group].length === body[group].length &&
+        result[group].every((row, i) => row?.id === body[group][i].id && Number.isSafeInteger(row.checkedAt)))
+  }
+  const [, , group, id, action] = path.split('/')
+  const matches = row => !!row?.id && encodeURIComponent(row.id) === id
+  if (group === 'plans') {
+    const { plan } = result
+    return matches(plan) && Number.isSafeInteger(plan.version) && plan.version > body.version &&
+      ['name', 'gb', 'priceFen', 'active'].every(key => plan[key] === body[key])
+  }
+  if (group === 'orders') return matches(result.order) &&
+    result.order.status === (body.decision === 'approve' ? 'approved' : 'rejected')
+  if (group === 'tickets') return matches(result.ticket) && Array.isArray(result.ticket.messages) &&
+    result.ticket.status === (action === 'close' ? 'closed' : 'answered')
+  return false
+}
+
 export async function mountOps(root, request = api) {
   const doc = root.ownerDocument
   const win = doc.defaultView
@@ -56,13 +80,15 @@ export async function mountOps(root, request = api) {
 
   function failed(error, path, reading) {
     const details = error.message || '网络异常，请重试。'
-    const uncertain = !reading && path.startsWith('/admin/') && (!error.status || error.status >= 500)
+    const uncertain = !reading && (!error.status || error.status >= 500 ||
+      (error.status >= 200 && error.status < 300))
     notice()
     if (error.status === 401 && path !== '/login') {
       signedOut(path === '/logout' ? '' : '会话已失效，请重新登录。')
     } else if (error.status === 403 && path.startsWith('/admin/')) {
       denied()
     } else if (error.status === 409 || reading || uncertain) {
+      if (uncertain && !path.startsWith('/admin/')) reset()
       const message = uncertain ? '请重新加载并核对提交结果'
         : error.status === 409 ? '内容已变更，请重新加载后核对' : '读取失败'
       const panel = find('#panel')
@@ -80,8 +106,9 @@ export async function mountOps(root, request = api) {
 
   // Serialize writes. Reads may be superseded by navigation, logout or a restored tab.
   async function write(path, body, done) {
-    if (busy) return
+    if (busy || root.inert) return
     const current = ++revision
+    const checkAtStart = check
     busy = true
     root.dataset.busy = 'true'
     const controls = root.querySelectorAll('button:enabled, input:enabled, select:enabled, textarea:enabled')
@@ -90,6 +117,7 @@ export async function mountOps(root, request = api) {
     try {
       const result = await request(path, body)
       if (revision !== current) return
+      if (!confirmsWrite(path, body, result)) throw new Error('未收到与本次操作匹配的结果。')
       notice()
       await done(result)
     } catch (error) {
@@ -99,7 +127,27 @@ export async function mountOps(root, request = api) {
         busy = false
         delete root.dataset.busy
         for (const control of controls) control.disabled = false
+        // An overlapping identity check may have returned before the session changed.
+        if (user && check !== checkAtStart) await verifyIdentity()
       }
+    }
+  }
+
+  async function older(cursor) {
+    if (busy || root.inert || user?.role !== 'admin') return
+    const current = revision
+    const path = '/admin/' + view + '?before=' + encodeURIComponent(cursor)
+    try {
+      const page = await request(path)
+      if (current !== revision) return
+      if (!Array.isArray(page[view]) || (page.nextCursor && typeof page.nextCursor !== 'string')) {
+        throw new Error('未能读取这批记录，请重试。')
+      }
+      return { items: page[view], nextCursor: page.nextCursor }
+    } catch (error) {
+      if (current !== revision) return
+      if (error.status === 401 || error.status === 403) failed(error, path, true)
+      else throw error
     }
   }
 
@@ -114,7 +162,7 @@ export async function mountOps(root, request = api) {
     try {
       const result = await request(path)
       if (revision !== current) return
-      renderers[view]({ panel: find('#panel'), write, notice, previous, replies }, result)
+      renderers[view]({ panel: find('#panel'), write, notice, previous, replies, older }, result)
     } catch (error) {
       if (revision === current) failed(error, path, true)
     }
@@ -152,7 +200,7 @@ export async function mountOps(root, request = api) {
 
   root.addEventListener('click', event => {
     const button = event.target.closest('button')
-    if (!button || busy || !root.contains(button)) return
+    if (!button || busy || root.inert || !root.contains(button)) return
     const { act, view: next } = button.dataset
     if (next) return visit(next)
     if (act === 'logout') {
@@ -170,8 +218,7 @@ export async function mountOps(root, request = api) {
     }
   })
   doc.addEventListener('keydown', event => drawerKey(root, event))
-  doc.addEventListener('visibilitychange', async () => {
-    if (doc.visibilityState !== 'visible' || !user || busy) return
+  async function verifyIdentity() {
     const current = ++check
     root.inert = true
     root.setAttribute('aria-busy', 'true')
@@ -190,6 +237,9 @@ export async function mountOps(root, request = api) {
         root.removeAttribute('aria-busy')
       }
     }
+  }
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.visibilityState === 'visible' && user) verifyIdentity()
   })
   win.matchMedia?.('(max-width: 820px)').addEventListener('change', () => {
     if (find('.drawer')) setDrawer(root, false)

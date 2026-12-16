@@ -25,13 +25,15 @@ export function blank(title, help = '', retry = false) {
 }
 
 // Keep the controls and any open editor mounted when the operator filters a list.
-export function listing(panel, items, statuses, placeholder, searchable) {
+export function listing(panel, items, statuses, placeholder, searchable, paging) {
   panel.innerHTML = `<div class="filters">
     <label class="search">${icon('search', 18)}<input name="search" type="search" aria-label="${placeholder}" placeholder="${placeholder}"></label>
     ${statuses ? '<select name="filter" aria-label="按状态筛选"></select>' : ''}
     <output aria-live="polite"></output>
-  </div><div class="records"></div>
-  <div class="none" hidden>没有匹配的记录 ${button('clear', '清除筛选', 'link')}</div>`
+  </div>${paging ? '<p class="scope">搜索和筛选仅作用于已加载的记录。</p>' : ''}
+  <div class="records"></div>
+  <div class="none" hidden>没有匹配的记录 ${button('clear', '清除筛选', 'link')}</div>
+  ${paging?.nextCursor ? `<div class="more">${button('more', '加载更早的记录', 'ghost', 'arrow-down')}<p role="status"></p></div>` : ''}`
   const search = panel.querySelector('[name=search]')
   const filter = panel.querySelector('[name=filter]')
   const content = panel.querySelector('.records')
@@ -46,7 +48,7 @@ export function listing(panel, items, statuses, placeholder, searchable) {
         !searchable(item).toLowerCase().includes(query)
       if (!article.hidden) count++
     })
-    output.textContent = `共 ${count} 条`
+    output.textContent = `已加载 ${items.length} 条` + (filter?.value || query ? ` · 匹配 ${count} 条` : '')
     none.hidden = count > 0
     content.hidden = !count
   }
@@ -58,7 +60,7 @@ export function listing(panel, items, statuses, placeholder, searchable) {
     apply()
     search.focus()
   })
-  return markup => {
+  function refresh() {
     if (filter) {
       const value = filter.value
       filter.innerHTML = '<option value="">全部状态</option>' +
@@ -68,8 +70,47 @@ export function listing(panel, items, statuses, placeholder, searchable) {
         }).join('')
       filter.value = value
     }
-    content.innerHTML = markup
     apply()
+  }
+  const more = panel.querySelector('[data-act=more]')
+  if (more) {
+    let cursor = paging.nextCursor
+    const feedback = more.nextElementSibling
+    more.addEventListener('click', async () => {
+      more.disabled = true
+      feedback.textContent = '正在加载…'
+      try {
+        const page = await paging.older(cursor)
+        if (!page || !panel.isConnected) return
+        const seen = new Set(items.map(item => item.id))
+        const added = []
+        for (const item of page.items) {
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          added.push(item)
+        }
+        const start = items.length
+        const markup = added.map((item, index) => paging.row(item, start + index)).join('')
+        content.insertAdjacentHTML('beforeend', markup)
+        items.push(...added)
+        refresh()
+        cursor = page.nextCursor
+        if (!cursor) more.parentElement.remove()
+        // Focus the first visible new row, so keyboard users do not jump past a page.
+        const first = [...content.querySelectorAll('article')].slice(start).find(row => !row.hidden)
+        if (first) first.querySelector('[data-act=expand]').focus({ preventScroll: true })
+        else if (!cursor) search.focus()
+      } catch (error) {
+        feedback.textContent = error.status === 400 ? '分页位置已失效，请刷新列表。' : error.message || '加载失败，请重试。'
+      } finally {
+        more.disabled = false
+        if (feedback.textContent === '正在加载…') feedback.textContent = ''
+      }
+    })
+  }
+  return markup => {
+    content.innerHTML = markup
+    refresh()
   }
 }
 

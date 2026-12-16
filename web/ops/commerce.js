@@ -30,33 +30,34 @@ function orderDetail(item, draft) {
   </section>`
 }
 
-export function orders({ panel, write, notice }, { orders }) {
-  if (!orders.length) {
+export function orders({ panel, write, notice, older }, { orders, nextCursor }) {
+  if (!orders.length && !nextCursor) {
     panel.innerHTML = blank('暂无申请', '收到开通、续费或换档申请后，会在这里显示。')
     return
   }
-  const show = listing(panel, orders, states, '搜索邮箱或订单号', item => item.email + ' ' + item.id)
+  const show = listing(panel, orders, states, '搜索邮箱或订单号', item => item.email + ' ' + item.id,
+    { nextCursor, older, row })
   let selected = -1
   let draft
+  function row(item, index) {
+    const open = selected === index
+    const { id, email, plan, kind, status, createdAt } = item
+    return `<article>
+      <div class="order-row">
+        <div class="person">${esc(email)}<small>${dateTime(createdAt)}</small></div>
+        <span>${kinds[kind]}</span>
+        <span>${esc(plan.name)} · ${plan.gb} GB</span>
+        <strong>${money(plan.priceFen)}</strong>
+        <span class="badge ${esc(status)}">${states[status]}</span>
+        <button type="button" class="link" data-act="expand" data-index="${index}" aria-expanded="${open}"
+          aria-label="${open ? '收起' : '查看'}申请 ${esc(id)}">${open ? '收起' : status === 'pending' ? '审核' : '查看'}${icon('chevron-down', 16)}</button>
+      </div>
+      ${open ? orderDetail(item, draft) : ''}
+    </article>`
+  }
   function render(focus = false) {
     show(`<div class="order-row list-head"><span>申请人 / 提交时间</span><span>申请类型</span>
-      <span>套餐 / 月额度</span><span>参考月价</span><span>状态</span></div>` +
-      orders.map((item, index) => {
-        const open = selected === index
-        const { id, email, plan, kind, status, createdAt } = item
-        return `<article>
-          <div class="order-row">
-            <div class="person">${esc(email)}<small>${dateTime(createdAt)}</small></div>
-            <span>${kinds[kind]}</span>
-            <span>${esc(plan.name)} · ${plan.gb} GB</span>
-            <strong>${money(plan.priceFen)}</strong>
-            <span class="badge ${esc(status)}">${states[status]}</span>
-            <button type="button" class="link" data-act="expand" data-index="${index}" aria-expanded="${open}"
-              aria-label="${open ? '收起' : '查看'}申请 ${esc(id)}">${open ? '收起' : status === 'pending' ? '审核' : '查看'}${icon('chevron-down', 16)}</button>
-          </div>
-          ${open ? orderDetail(item, draft) : ''}
-        </article>`
-      }).join(''))
+      <span>套餐 / 月额度</span><span>参考月价</span><span>状态</span></div>` + orders.map(row).join(''))
     if (focus) panel.querySelector('.detail')?.focus()
   }
   panel.addEventListener('click', async event => {

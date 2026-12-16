@@ -25,34 +25,37 @@ function conversation(ticket) {
   </section>`
 }
 
-export function tickets({ panel, write, notice, replies }, { tickets }) {
-  if (!tickets.length) {
+export function tickets({ panel, write, notice, replies, older }, { tickets, nextCursor }) {
+  if (!tickets.length && !nextCursor) {
     panel.innerHTML = blank('暂无工单', '用户提交的问题会在这里显示。')
     return
   }
-  const show = listing(panel, tickets, statuses, '搜索主题、邮箱或工单号', t => [t.subject, t.email, t.id].join(' '))
+  const show = listing(panel, tickets, statuses, '搜索主题、邮箱或工单号', t => [t.subject, t.email, t.id].join(' '),
+    { nextCursor, older, row })
   let selected = -1
   // A lost reply response can still have committed. Do not offer it for resubmission.
-  for (const ticket of tickets) {
+  function reconcile(ticket) {
     const draft = replies.get(ticket.id)
-    if (!draft) continue
+    if (!draft) return
     const sent = ticket.messages.slice(draft.offset).some(m => m.by === 'admin' && m.body === draft.text.trim())
     if (sent || ticket.status === 'closed' || ticket.messages.length >= 60) replies.delete(ticket.id)
   }
+  function row(ticket, index) {
+    reconcile(ticket)
+    const open = selected === index
+    return `<article>
+      <div class="ticket-row">
+        <div><strong>${esc(ticket.subject)}</strong><small>${esc(ticket.email)}</small></div>
+        <small>${dateTime(ticket.updatedAt)}</small>
+        <span class="badge ${esc(ticket.status)}">${statuses[ticket.status]}</span>
+        <button type="button" class="link" data-act="expand" aria-expanded="${open}"
+          aria-label="查看工单 ${esc(ticket.subject)}" data-index="${index}">${open ? '收起' : '查看'}${icon('chevron-down', 16)}</button>
+      </div>
+      ${open ? conversation(ticket) : ''}
+    </article>`
+  }
   function render() {
-    show(tickets.map((ticket, index) => {
-      const open = selected === index
-      return `<article>
-        <div class="ticket-row">
-          <div><strong>${esc(ticket.subject)}</strong><small>${esc(ticket.email)}</small></div>
-          <small>${dateTime(ticket.updatedAt)}</small>
-          <span class="badge ${esc(ticket.status)}">${statuses[ticket.status]}</span>
-          <button type="button" class="link" data-act="expand" aria-expanded="${open}"
-            aria-label="查看工单 ${esc(ticket.subject)}" data-index="${index}">${open ? '收起' : '查看'}${icon('chevron-down', 16)}</button>
-        </div>
-        ${open ? conversation(ticket) : ''}
-      </article>`
-    }).join(''))
+    show(tickets.map(row).join(''))
     const field = panel.querySelector('[name=body]')
     if (field) field.value = replies.get(tickets[selected].id)?.text ?? ''
   }
