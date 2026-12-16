@@ -1,0 +1,20 @@
+{
+  "name": "qingyu-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.mjs",
+    "check": "npm run build && npm test && go test ./... && go vet ./..."
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "29.1.1",
+    "qrcode": "1.5.4",
+    "sharp": "0.35.6"
+  }
+}
