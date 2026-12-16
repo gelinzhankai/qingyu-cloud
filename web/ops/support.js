@@ -62,6 +62,10 @@ export function tickets({ panel, write, notice, replies, older }, { tickets, nex
   function send(action, body) {
     const item = tickets[selected]
     write('/admin/tickets/' + encodeURIComponent(item.id) + '/' + action, body, ({ ticket }) => {
+      // An earlier reply may have the same text. The returned thread must have grown.
+      if (action === 'reply' && ticket.messages.length <= item.messages.length) {
+        throw new Error('返回的工单中没有新增回复。')
+      }
       replies.delete(item.id)
       tickets[selected] = { ...item, ...ticket }
       render()

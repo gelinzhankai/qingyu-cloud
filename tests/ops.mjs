@@ -517,7 +517,7 @@ test('运营 · 订单按已加载条数显示，追加早期记录时保留筛�
   assert.deepEqual(ui.writes(), [['/admin/orders/second/review', { decision: 'reject', note: '' }]])
 })
 
-test('运营 · 工单翻页不重复追加，保留草稿，旧工单可回复，兼容无下一页字段', async t => {
+test('运营 · 工单翻页保留草稿，旧工单回执缺少新增回复时需读回核对', async t => {
   const older = { ...ticket, id: 'ticket-2', subject: '上周的问题' }
   const flight = Promise.withResolvers()
   const ui = await open(t, {
@@ -544,7 +544,46 @@ test('运营 · 工单翻页不重复追加，保留草稿，旧工单可回复�
   ui.input('body', '早期答复')
   await ui.click('[type=submit]')
   assert.deepEqual(ui.writes(), [['/admin/tickets/ticket-2/reply', { body: '早期答复' }]])
+  assert.match(ui.text(), /核对提交结果/)
+  assert.doesNotMatch(ui.text(), /已发送回复/)
+  assert.equal(ui.root.querySelector('[name=body]'), null)
+  ui.server['/admin/tickets'] = { tickets: [older] }
+  await ui.click('#panel [data-act=retry]')
+  await ui.action('expand')
+  assert.equal(ui.find('[name=body]').value, '早期答复')
+  ui.server['/admin/tickets/ticket-2/reply'] = { ticket: { ...older, status: 'answered', updatedAt: 1735660805,
+    messages: [...older.messages, { by: 'admin', body: '早期答复', createdAt: 1735660805 }] } }
+  await ui.click('[type=submit]')
+  assert.match(ui.text(), /已发送回复/)
+  assert.equal(ui.find('.thread li:last-child p').textContent, '早期答复')
+  assert.equal(ui.find('[name=body]').value, '')
 })
+
+const priorReply = { by: 'admin', body: '请核对版本', createdAt: 1735660810 }
+for (const [reason, appended] of [
+  ['仅返回之前的相同回复', []],
+  ['新增同文消息来自用户', [{ by: 'user', body: '请核对版本', createdAt: 1735660811 }]],
+  ['运营回复正文不同', [{ by: 'admin', body: '核对客户端名称', createdAt: 1735660811 }]],
+  ['匹配消息并非末条', [{ ...priorReply, createdAt: 1735660811 }, { by: 'admin', body: '其他回复', createdAt: 1735660812 }]]
+]) {
+  test('运营 · ' + reason + '不能证明本次工单回复已发送', async t => {
+    const before = { ...ticket, status: 'answered', updatedAt: 1735660810, messages: [...ticket.messages, priorReply] }
+    const ui = await open(t, {
+      '/admin/tickets': { tickets: [before] },
+      '/admin/tickets/ticket-1/reply': { ticket: { ...before, messages: [...before.messages, ...appended] } }
+    })
+    await ui.visit('tickets')
+    await ui.action('expand')
+    ui.input('body', '请核对版本')
+    await ui.click('[type=submit]')
+    assert.doesNotMatch(ui.text(), /已发送回复/)
+    assert.match(ui.text(), /核对提交结果/)
+    await ui.click('#panel [data-act=retry]')
+    await ui.action('expand')
+    assert.equal(ui.find('[name=body]').value, '请核对版本')
+    assert.equal(ui.writes().length, 1)
+  })
+}
 
 test('运营 · 翻页失败保留原有列表和可重试入口，身份过期时立即清除列表', async t => {
   const ui = await open(t, {

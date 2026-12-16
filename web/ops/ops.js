@@ -26,8 +26,13 @@ function confirmsWrite(path, body, result) {
   }
   if (group === 'orders') return matches(result.order) &&
     result.order.status === (body.decision === 'approve' ? 'approved' : 'rejected')
-  if (group === 'tickets') return matches(result.ticket) && Array.isArray(result.ticket.messages) &&
-    result.ticket.status === (action === 'close' ? 'closed' : 'answered')
+  if (group === 'tickets') {
+    const { ticket } = result
+    if (!matches(ticket) || !Array.isArray(ticket.messages)) return false
+    if (action === 'close') return ticket.status === 'closed'
+    const last = ticket.messages.at(-1)
+    return action === 'reply' && ticket.status === 'answered' && last?.by === 'admin' && last.body === body.body
+  }
   return false
 }
 
