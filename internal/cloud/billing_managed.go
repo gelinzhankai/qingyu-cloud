@@ -29,7 +29,8 @@ type managedTokens struct {
 	Raw, Clash string
 }
 
-func validManagedBody(b []byte) bool {
+// ValidManagedBody checks decoded adapter content independently of the store.
+func ValidManagedBody(b []byte) bool {
 	if len(b) == 0 || len(b) > managedMaxBytes {
 		return false
 	}
@@ -40,7 +41,7 @@ func validManagedBody(b []byte) bool {
 // DeliverManaged consumes the trusted adapter's verified response bytes.
 // It accepts no remote destination and never performs a network request.
 func (a *App) DeliverManaged(orderID, profileID string, gb int, expiresAt int64, raw, clash []byte) error {
-	if !billingProfileID.MatchString(profileID) || !validManagedBody(raw) || !validManagedBody(clash) {
+	if !ValidProfileID(profileID) || !ValidManagedBody(raw) || !ValidManagedBody(clash) {
 		return errBillingProfile
 	}
 	return a.commitDelivery(orderID, profileID, gb, expiresAt, billingLinks{}, &managedPayload{Raw: raw, Clash: clash})
@@ -124,7 +125,7 @@ func (a *App) bindManagedProfile(tx *sql.Tx, d billingDelivery, profileID string
 
 // DisableManaged is a permanent, idempotent stop for one isolated profile.
 func (a *App) DisableManaged(profileID string) error {
-	if !billingProfileID.MatchString(profileID) {
+	if !ValidProfileID(profileID) {
 		return errBillingProfile
 	}
 	tx, err := a.db.Begin()
@@ -191,7 +192,7 @@ func (a *App) currentManaged(q storeReader, userID string, now int64) (managedGr
 		return managedGrant{}, err
 	}
 	s, err := unseal(a.key, encrypted, managedBodyScope(userID, profileID, orderID))
-	if err != nil || json.Unmarshal([]byte(s), &g.payload) != nil || !validManagedBody(g.payload.Raw) || !validManagedBody(g.payload.Clash) {
+	if err != nil || json.Unmarshal([]byte(s), &g.payload) != nil || !ValidManagedBody(g.payload.Raw) || !ValidManagedBody(g.payload.Clash) {
 		return managedGrant{}, errBillingProfile
 	}
 	return g, nil

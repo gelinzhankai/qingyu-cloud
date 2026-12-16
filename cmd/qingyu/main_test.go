@@ -131,3 +131,71 @@ func TestLocalListenerOnly(t *testing.T) {
 		t.Fatal("loopback rejected")
 	}
 }
+
+func TestLocalRejectedInputDoesNotMigrateOldStore(t *testing.T) {
+	db, call := localManagedOrder(t)
+	t.Setenv("QY_ADDR", "0.0.0.0:7480")
+	legacy := func() {
+		t.Helper()
+		if _, err := db.Exec(`DROP TABLE billing_managed_profiles;
+			DROP TABLE billing_managed_feeds;
+			DELETE FROM schema_log WHERE file='04_managed.sql'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migrated := func() bool {
+		t.Helper()
+		var count int
+		if err := db.QueryRow(`SELECT count(*) FROM schema_log WHERE file='04_managed.sql'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count != 0
+	}
+	legacy()
+	existing := filepath.Join(os.Getenv("QY_DATA"), "store.db")
+	for _, tc := range []struct {
+		args []string
+		body string
+	}{
+		{[]string{"unknown"}, ""},
+		{[]string{"check", "extra"}, ""},
+		{[]string{"backup"}, ""},
+		{[]string{"backup", ""}, ""},
+		{[]string{"backup", existing}, ""},
+		{[]string{"backup", filepath.Join(t.TempDir(), "absent", "copy.db")}, ""},
+		{[]string{"serve"}, ""},
+		{[]string{"admin"}, `{"email":"sample@example.test","password":"example-password","totpSecret":"invalid"}`},
+		{[]string{"preview"}, `{}`},
+		{[]string{"preview"}, `{"orderId":"   "}`},
+		{[]string{"preview"}, `{"orderId":"sample-order","orderID":"sample-order"}`},
+		{[]string{"preview"}, `{"orderId":"sample-order"}{}`},
+		{[]string{"preview"}, `{"orderId":"sample-order","unknown":true}`},
+		{[]string{"preview"}, strings.Repeat(" ", 65537)},
+		{[]string{"period"}, `{"profileId":null}`},
+		{[]string{"period"}, `{"profileId":"invalid"}`},
+		{[]string{"deliver"}, `{"orderId":"sample-order","profileId":"qy-aabbccdd00112233","url":"http://invalid","gb":100,"expiresAt":1}`},
+		{[]string{"deliver-managed"}, `{"orderId":"sample-order","profileId":"qy-aabbccdd00112233","gb":100,"expiresAt":1,"rawBase64":"QQ==","clashBase64":"?"}`},
+		{[]string{"deliver-managed"}, `{"orderId":"sample-order","profileId":"qy-aabbccdd00112233","gb":100,"expiresAt":1,"rawBase64":"QQ==","clashBase64":""}`},
+		{[]string{"disable-managed"}, `{"profileId":"qy-aabbccdd00112233","usedBytes":null}`},
+		{[]string{"disable-managed"}, `{"profileId":"qy-aabbccdd00112233","startAt":1}`},
+		{[]string{"disable-managed"}, `{"profileId":"qy-aabbccdd00112233","startAt":1,"observedAt":2,"usedBytes":3}`},
+		{[]string{"usage"}, `{"profileId":"qy-aabbccdd00112233","startAt":1,"observedAt":2,"usedBytes":-1}`},
+		{[]string{"usage"}, `{"profileId":"qy-aabbccdd00112233","startAt":1,"observedAt":2,"usedBytes":null}`},
+		{[]string{"observations"}, `{"checks":[]}`},
+		{[]string{"observations"}, `{"checks":[{}]}`},
+		{[]string{"observations"}, `{"checks":[{"id":"example","status":"ok","checkedAt":1,"detail":"stale"}]}`},
+	} {
+		var out bytes.Buffer
+		if err := command(tc.args, strings.NewReader(tc.body), &out); err == nil || out.Len() != 0 {
+			t.Errorf("%s accepted invalid input or produced output", tc.args[0])
+		}
+		if migrated() {
+			t.Errorf("invalid %s migrated the old store", tc.args[0])
+			legacy()
+		}
+	}
+	call("check", "", true)
+	if !migrated() {
+		t.Fatal("valid check no longer applied the pending migration")
+	}
+}

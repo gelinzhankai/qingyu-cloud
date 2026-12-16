@@ -3,10 +3,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,25 +63,12 @@ func initialize(dir, path, keyFile string) error {
 	return f.Sync()
 }
 
-// An explicit null or duplicate must never turn a measured stop into an
-// unconditional stop. Pointers alone cannot distinguish null from omission.
-type stopField[T any] struct {
-	value   T
-	present bool
-}
-
-func (f *stopField[T]) UnmarshalJSON(raw []byte) error {
-	if f.present || bytes.Equal(raw, []byte("null")) {
-		return errors.New("invalid stop field")
-	}
-	f.present = true
-	return json.Unmarshal(raw, &f.value)
-}
-
 func command(args []string, in io.Reader, out io.Writer) error {
-	usage := errors.New("expected init, serve, check, backup FILE, admin, preview, deliver, deliver-managed, disable-managed, period, usage or observations")
-	if len(args) == 0 || len(args) != 1 && !(len(args) == 2 && args[0] == "backup") {
-		return usage
+	// OpenExisting applies schema upgrades. Validate the complete invocation
+	// before even loading the store key, including for reads and backups.
+	run, err := prepareCommand(args, in, out)
+	if err != nil {
+		return err
 	}
 	cmd := args[0]
 	dir := env("QY_DATA", "run")
@@ -116,130 +101,12 @@ func command(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	defer a.Close()
-	read := func(dst any) error {
-		raw, e := io.ReadAll(io.LimitReader(in, 65537))
-		if e != nil {
-			return e
-		}
-		if len(raw) > 65536 {
-			return usage
-		}
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || raw[0] != '{' {
-			return usage
-		}
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.DisallowUnknownFields()
-		if d.Decode(dst) != nil || d.Decode(new(any)) != io.EOF {
-			return usage
-		}
-		return nil
+	if err := run(a); err != nil {
+		return err
 	}
 	switch cmd {
-	case "serve":
-		return serve(a, env("QY_ADDR", "127.0.0.1:7480"), out)
-	case "init", "check":
-		err = a.Check()
-	case "backup":
-		if len(args) != 2 {
-			return usage
-		}
-		err = a.Snapshot(args[1])
-	case "admin":
-		var p struct{ Email, Password, TotpSecret string }
-		if read(&p) != nil {
-			return usage
-		}
-		err = a.BootstrapAdmin(p.Email, p.Password, p.TotpSecret)
-	case "preview":
-		var p struct{ OrderID string }
-		if read(&p) != nil || p.OrderID == "" {
-			return usage
-		}
-		result, e := a.DeliveryPreview(p.OrderID)
-		if e != nil {
-			return e
-		}
-		return json.NewEncoder(out).Encode(result)
-	case "deliver":
-		var p struct {
-			OrderID, ProfileID, URL, ClashURL string
-			GB                                int
-			ExpiresAt                         int64
-		}
-		if read(&p) != nil {
-			return usage
-		}
-		err = a.Deliver(p.OrderID, p.ProfileID, p.URL, p.ClashURL, p.GB, p.ExpiresAt)
-	case "deliver-managed":
-		var p struct {
-			OrderID, ProfileID, RawBase64, ClashBase64 string
-			GB                                         int
-			ExpiresAt                                  int64
-		}
-		if read(&p) != nil {
-			return usage
-		}
-		decode := func(s string) ([]byte, bool) {
-			value, err := base64.StdEncoding.Strict().DecodeString(s)
-			return value, err == nil && base64.StdEncoding.EncodeToString(value) == s
-		}
-		raw, ok := decode(p.RawBase64)
-		if !ok {
-			return usage
-		}
-		clash, ok := decode(p.ClashBase64)
-		if !ok {
-			return usage
-		}
-		err = a.DeliverManaged(p.OrderID, p.ProfileID, p.GB, p.ExpiresAt, raw, clash)
-	case "disable-managed":
-		var p struct {
-			ProfileID                      stopField[string]
-			StartAt, ObservedAt, UsedBytes stopField[int64]
-		}
-		if read(&p) != nil || !p.ProfileID.present {
-			return usage
-		}
-		switch {
-		case !p.StartAt.present && !p.ObservedAt.present && !p.UsedBytes.present:
-			err = a.DisableManaged(p.ProfileID.value)
-		case p.StartAt.present && p.ObservedAt.present && p.UsedBytes.present:
-			err = a.DisableManagedWithUsage(p.ProfileID.value, p.StartAt.value, p.UsedBytes.value, p.ObservedAt.value)
-		default:
-			return usage
-		}
-	case "period":
-		var p struct{ ProfileID string }
-		if read(&p) != nil {
-			return usage
-		}
-		start, end, e := a.CurrentPeriod(p.ProfileID)
-		if e != nil {
-			return e
-		}
-		return json.NewEncoder(out).Encode(map[string]int64{"startAt": start, "endAt": end})
-	case "usage":
-		var p struct {
-			ProfileID           string
-			StartAt, ObservedAt int64
-			UsedBytes           *int64
-		}
-		if read(&p) != nil || p.UsedBytes == nil {
-			return usage
-		}
-		err = a.SyncUsage(p.ProfileID, p.StartAt, *p.UsedBytes, p.ObservedAt)
-	case "observations":
-		var p struct{ Checks []cloud.Observation }
-		if read(&p) != nil || len(p.Checks) == 0 || len(p.Checks) > 64 {
-			return usage
-		}
-		err = a.RecordChecks(p.Checks)
-	default:
-		return usage
-	}
-	if err != nil {
-		return err
+	case "serve", "preview", "period":
+		return nil // These commands provide their own output.
 	}
 	return json.NewEncoder(out).Encode(map[string]bool{"ok": true})
 }

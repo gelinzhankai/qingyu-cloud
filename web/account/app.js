@@ -1,7 +1,7 @@
 import { action, alert, door, shell, sidebarToggle, spinner, unavailable } from './ui.js'
 import { auth, lengthHint, operator, recovery, validateIdentity } from './identity.js'
 import { address, content, older, readPage, route } from './page.js'
-import { unfinished } from './subscription.js'
+import { canImport, meterExpired, unfinished } from './subscription.js'
 import { compare, estimate } from './orders.js'
 import { guide, observationExpires, validateTicket } from './support.js'
 import { authorize, closeDialog, confirm } from './dialog.js'
@@ -54,6 +54,7 @@ export function mountAccount(root, transport) {
 
   function paint(html, focus = 'main') {
     closeDialog(dialog())
+    find('.recovery code')?.replaceChildren()
     win.clearTimeout(timer)
     doc.body.classList.remove('drawer-open')
     root.innerHTML = html + '<dialog aria-labelledby="prompt"></dialog><div class="toast" role="status"></div>'
@@ -81,8 +82,35 @@ export function mountAccount(root, transport) {
       const next = observationExpires(state)
       if (next) timer = win.setTimeout(() => render('[aria-pressed=true]'), Math.max(1, next - Date.now()))
     } else if (['overview', 'subscription', 'guide', 'checkout', 'plans'].includes(state.view)) {
-      const until = (state.subscription?.current?.endAt || 0) * 1000 - Date.now()
-      if (until > 0) timer = win.setTimeout(() => load(), Math.min(2147483647, until + 1000))
+      const sub = state.subscription
+      const end = sub.current?.endAt
+      const meter = sub.canAccess && sub.meterExpiresAt < end && ['overview', 'subscription', 'guide'].includes(state.view)
+      const until = (meter ? sub.meterExpiresAt : end) * 1000 - Date.now()
+      if (end * 1000 > Date.now()) timer = win.setTimeout(meter ? refreshMeter : () => load(), Math.max(1, Math.min(2147483647, until)))
+    }
+  }
+
+  // Hide import controls and discard any open credentials before making the read.
+  // A failed check must keep the last measured usage, without restoring access.
+  async function refreshMeter(denial) {
+    const {signal} = read
+    const owner = state
+    accessRequest?.abort()
+    state.subscription = {...state.subscription, status: 'pending_sync', canAccess: false}
+    render()
+    if (denial) report(denial, root)
+    try {
+      const sub = await request('/subscription', undefined, {signal})
+      if (signal.aborted || owner !== state) return
+      // A contradictory read must never undo an explicit denial of access.
+      if (denial && sub?.canAccess) return
+      receipt(sub.status && Array.isArray(sub.periods) &&
+        (sub.status !== 'active' || Number.isSafeInteger(sub.meterExpiresAt)))
+      if (sub.canAccess && meterExpired(sub)) return
+      state.subscription = sub
+      render()
+    } catch (error) {
+      if (!signal.aborted && owner === state) await report(error, root)
     }
   }
 
@@ -106,55 +134,70 @@ export function mountAccount(root, transport) {
     if (!form || !state.uncertain.has(state.detail)) return
     form.querySelector('[type=submit]').disabled = true
     const warning = form.querySelector('.feedback')
-    warning.textContent = '连接中断，请刷新最新工单并核对提交结果，避免重复发送。'
+    warning.textContent = '未能确认提交结果，请刷新最新工单并核对，避免重复发送。'
     warning.insertAdjacentHTML('beforeend', action('refresh', '刷新核对', 'link', 'refresh-cw'))
   }
 
-  // Ticket writes have no request id. If the response is lost, the user must
-  // check the newest thread before sending again. Only clear matching drafts.
+  // Compare against the thread at submission, even if a later refresh paged it out.
+  function receivedTicket(ticket, id, sent) {
+    if (!ticket?.id || !Array.isArray(ticket.messages)) return false
+    const matches = message => message?.by === 'user' && message.body === sent.body
+    if (id) return ticket.id === id && ticket.messages.slice(sent.offset).some(matches)
+    return !state.tickets.some(old => old.id === ticket.id) &&
+      ticket.subject === sent.subject && matches(ticket.messages[0])
+  }
+
+  // Ticket writes have no request id. Only clear matching drafts after a fresh read.
   function reconcileTickets(tickets) {
     for (const [id, sent] of state.uncertain) {
       const draft = state.drafts.get(id)
-      const previous = state.tickets.find(t => t.id === id)
-      const delivered = id
-        ? tickets.find(t => t.id === id)?.messages.slice(previous?.messages.length || 0)
-          .some(m => m.by === 'user' && m.body === sent.body)
-        : tickets.some(t => !state.tickets.some(old => old.id === t.id) &&
-          t.subject === sent.subject && t.messages[0]?.body === sent.body)
+      if (id && !tickets.some(ticket => ticket.id === id)) continue
+      const delivered = tickets.some(ticket => receivedTicket(ticket, id, sent))
       if (delivered && draft?.body.trim() === sent.body && draft?.subject?.trim() === sent.subject) {
         state.drafts.delete(id)
       }
+      state.uncertain.delete(id)
     }
-    state.uncertain.clear()
   }
 
-  // The cookie can belong to another account when a background tab returns.
-  // Keep private content hidden until its owner has been verified again.
+  // The reset screen carries a secret even though the expected session is anonymous.
+  const resetting = () => writing && find('form[data-form=recover]')
+  const protectedPage = () => state.user || state.saving || resetting() || root.inert
+  function shield() {
+    root.inert = true
+    root.setAttribute('data-checking', '')
+  }
+
+  // Only the latest check in the foreground may reveal the page.
   async function verifyOwner() {
     identityCheck?.abort()
     accessRequest?.abort()
     if (dialog()?.dataset.private) closeDialog(dialog())
     const check = identityCheck = new AbortController()
-    const previous = state.user
-    root.inert = true
-    root.setAttribute('data-checking', '')
+    const owner = state
+    const previous = owner.user
+    shield()
     try {
       const {user} = await request('/session', undefined, {signal: check.signal})
-      if (check.signal.aborted || previous !== state.user) return
-      if (!user && !previous) return
+      if (check.signal.aborted || owner !== state || previous !== state.user) return
+      receipt(user === null || (user?.id && user.role))
+      if (user === null && !previous) return
       if (!user) return login('会话已过期，请重新登录。')
       if (user.id !== previous?.id || user.role !== previous?.role) {
         state = freshState()
         state.user = user
         return await load()
       }
+      if (state.subscription?.canAccess && meterExpired(state.subscription) && find('.usage-panel, .guide-note, .access')) {
+        refreshMeter()
+      }
     } catch {
-      if (check.signal.aborted || previous !== state.user) return
+      if (check.signal.aborted || owner !== state || previous !== state.user) return
       read?.abort()
       state = freshState()
       paint(door(unavailable('暂时无法核对登录状态，请重新连接。')))
     } finally {
-      if (identityCheck === check) {
+      if (identityCheck === check && !doc.hidden) {
         root.inert = false
         root.removeAttribute('data-checking')
       }
@@ -255,8 +298,7 @@ export function mountAccount(root, transport) {
       if (hint) hint.textContent = ''
     }
     if (error.status === 403 && ['copy','qr'].includes(source.dataset.action)) {
-      state.subscription.canAccess = false
-      source.closest('.access')?.remove()
+      return refreshMeter(error)
     }
     const area = find('dialog[open] .feedback') || source?.closest('form')?.querySelector('.feedback') || find('.feedback')
     if (!area) return
@@ -316,21 +358,30 @@ export function mountAccount(root, transport) {
     const mode = form.dataset.form
     const values = Object.fromEntries(new win.FormData(form))
     if (mode === 'ticket' || mode === 'reply') {
-      const path = mode === 'ticket' ? '/tickets' : '/tickets/' + encodeURIComponent(state.detail) + '/reply'
+      const id = state.detail
+      const path = mode === 'ticket' ? '/tickets' : '/tickets/' + encodeURIComponent(id) + '/reply'
       const payload = validateTicket(values)
+      const sent = {...payload, offset: id ? state.tickets.find(t => t.id === id).messages.length : 0}
+      const fields = form.querySelectorAll('input, textarea')
+      fields.forEach(field => { field.readOnly = true })
       let result
       try {
         result = await request(path, payload)
-        const ticket = result.ticket
-        receipt(ticket?.id && Array.isArray(ticket.messages) &&
-          (mode === 'ticket' ? ticket.subject === payload.subject : ticket.id === state.detail) &&
-          ticket.messages.at(-1)?.by === 'user' && ticket.messages.at(-1)?.body === payload.body)
+        if (!form.isConnected) return
+        const ticket = result?.ticket
+        const last = Array.isArray(ticket?.messages) && ticket.messages.at(-1)
+        receipt(ticket?.status === 'open' && last?.by === 'user' && last.body === sent.body &&
+          receivedTicket(ticket, id, sent))
       } catch (error) {
-        if (form.isConnected && (error.status === 0 || interrupted(error))) state.uncertain.set(state.detail, payload)
+        if (form.isConnected && (!error.status || error.status === 408 || error.status >= 500 || interrupted(error))) {
+          state.uncertain.set(id, sent)
+          state.drafts.set(id, values)
+        }
         throw error
+      } finally {
+        fields.forEach(field => { field.readOnly = false })
       }
-      if (!form.isConnected) return
-      state.drafts.delete(state.detail)
+      state.drafts.delete(id)
       openRecord('support', result.ticket)
       return
     }
@@ -345,6 +396,7 @@ export function mountAccount(root, transport) {
       return load()
     }
     state.saving = mode
+    if (doc.hidden) shield()
     paint(recovery(mode, result.recoveryCode))
   }
 
@@ -381,14 +433,15 @@ export function mountAccount(root, transport) {
       return
     }
     if (key === 'copy' || key === 'qr') {
-      if (!state.subscription.canAccess || state.subscription.status !== 'active') return load()
+      if (!canImport(state.subscription)) return load()
       const format = value || find('select[name=format]').value
       accessRequest = new AbortController()
       const {signal} = accessRequest
       const select = find('select[name=format], select[name=client]')
       if (select) select.disabled = true
       try {
-        await authorize({request, method: key, format, dialog: dialog(), notify, signal})
+        await authorize({request, method: key, format, dialog: dialog(), notify, signal,
+          stillAllowed: () => state === owner && canImport(owner.subscription)})
       } catch (error) {
         if (!signal.aborted) throw error
       } finally {
@@ -505,28 +558,25 @@ export function mountAccount(root, transport) {
     if (!writing) closeDialog(dialog())
   }, true)
   win.addEventListener('focus', () => {
-    if (!doc.hidden && state.user) verifyOwner()
+    if (!doc.hidden && protectedPage()) verifyOwner()
   })
   win.addEventListener('qy-session-change', () => {
+    identityCheck?.abort()
+    if (state.saving || resetting()) login('登录状态已变更，恢复码已清除。请重新登录后修改密码获取新恢复码。')
     if (!doc.hidden) verifyOwner()
-    else if (state.user) {
+    else {
+      shield()
       accessRequest?.abort()
       closeDialog(dialog())
     }
   })
   doc.addEventListener('visibilitychange', () => {
     if (doc.hidden) {
+      identityCheck?.abort()
       accessRequest?.abort()
       if (dialog()?.dataset.private) closeDialog(dialog())
-      if (state.user) {
-        root.inert = true
-        root.setAttribute('data-checking', '')
-      }
-    } else if (state.user) verifyOwner()
-    else {
-      root.inert = false
-      root.removeAttribute('data-checking')
-    }
+      if (protectedPage()) shield()
+    } else if (protectedPage()) verifyOwner()
   })
   doc.addEventListener('keydown', event => {
     if (!find('.drawer') || dialog()?.open) return
@@ -559,10 +609,12 @@ export function mountAccount(root, transport) {
     root.inert = false
     root.removeAttribute('data-checking')
     closeDialog(dialog())
+    find('.recovery code')?.replaceChildren()
     root.replaceChildren()
   })
   win.addEventListener('pageshow', event => {
     if (event.persisted) load(true)
+    else if (!doc.hidden && protectedPage()) verifyOwner()
   })
   return load(true)
 }

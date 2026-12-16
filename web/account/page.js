@@ -35,6 +35,10 @@ async function historyPage(request, key, signal, earlier = {}) {
   const before = earlier.nextCursor
   const path = '/' + key + (before ? '?before=' + encodeURIComponent(before) : '')
   const response = await request(path, undefined, {signal})
+  if (key === 'tickets' && (!Array.isArray(response?.tickets) ||
+    response.tickets.some(ticket => !ticket?.id || !Array.isArray(ticket.messages)))) {
+    throw new Error('工单记录不完整，请重试。')
+  }
   const cursor = typeof response.nextCursor === 'string' ? response.nextCursor : ''
   const rows = [...(earlier[key] || []), ...(response[key] || [])]
   const unique = new Map()

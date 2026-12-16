@@ -124,14 +124,23 @@ func insertAccount(tx *sql.Tx, now int64, u Actor, passwordHash, recoveryHash []
 	return err
 }
 
+func adminSeed(email, password, totpSecret string) ([]byte, error) {
+	if !validAccount(normalizeEmail(email), password) {
+		return nil, errors.New("invalid administrator email or password length")
+	}
+	return decodeOTPSecret(totpSecret)
+}
+
+// ValidAdminInput checks the local command before opening a potentially older store.
+func ValidAdminInput(email, password, totpSecret string) bool {
+	_, err := adminSeed(email, password, totpSecret)
+	return err == nil
+}
+
 // BootstrapAdmin is only called by the local administrative command. It
 // creates a new account and never upgrades or replaces an existing identity.
 func (a *App) BootstrapAdmin(email, password, totpSecret string) error {
-	email = normalizeEmail(email)
-	if !validAccount(email, password) {
-		return errors.New("invalid administrator email or password length")
-	}
-	seed, err := decodeOTPSecret(totpSecret)
+	seed, err := adminSeed(email, password, totpSecret)
 	if err != nil {
 		return err
 	}
@@ -139,7 +148,7 @@ func (a *App) BootstrapAdmin(email, password, totpSecret string) error {
 		return errors.New("authentication busy")
 	}
 	defer a.releaseHashSlot()
-	u := Actor{ID: newID(), Email: email, Role: "admin"}
+	u := Actor{ID: newID(), Email: normalizeEmail(email), Role: "admin"}
 	secret, err := seal(a.key, string(seed), "totp:"+u.ID)
 	if err != nil {
 		return err

@@ -31,7 +31,7 @@ export function confirm(dialog, key, id) {
 
 // Access URLs only live in this operation's closure. A copy fallback or QR code
 // belongs to one dialog and is discarded when it closes or leaves the page.
-export async function authorize({request, method, format, dialog, notify, signal}) {
+export async function authorize({request, method, format, dialog, notify, signal, stillAllowed}) {
   const access = await request('/access', {}, {signal})
   const url = access[format]
   if (format === 'clashUrl' && !url) throw new Error('暂未提供 Clash 格式。请更换支持通用订阅的客户端，或联系支持。')
@@ -44,7 +44,7 @@ export async function authorize({request, method, format, dialog, notify, signal
   }
   if (!valid) throw new Error('订阅地址不可用，请联系支持。')
   const doc = dialog.ownerDocument
-  const current = () => !signal.aborted && dialog.isConnected && !doc.hidden
+  const current = () => !signal.aborted && dialog.isConnected && !doc.hidden && stillAllowed()
   // A background tab must never receive a late clipboard write or reopen a secret.
   if (!current()) return
   if (method === 'copy') {

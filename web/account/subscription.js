@@ -11,6 +11,25 @@ export function lastPlan(sub) {
   return current(sub) && sub.periods.reduce((latest, p) => p.endAt > latest.endAt ? p : latest, sub.current).plan.id
 }
 
+export function meterExpired(sub) {
+  return sub.meterExpiresAt !== undefined &&
+    (!Number.isSafeInteger(sub.meterExpiresAt) || sub.meterExpiresAt * 1000 <= Date.now())
+}
+
+export function canImport(sub) {
+  return sub.status === 'active' && sub.canAccess && !sub.disabled && !meterExpired(sub) &&
+    sub.current?.endAt * 1000 > Date.now()
+}
+
+export function importNotice(sub) {
+  if (sub.disabled) return '本期配置已永久停用。如需了解原因，请联系支持。'
+  if (sub.status === 'exhausted') return '本期流量已用尽。提前续费不会重置本期流量。'
+  if (sub.status === 'none') return '请先开通月付套餐。'
+  if (sub.status === 'expired') return '订阅已到期，请重新开通。'
+  if (meterExpired(sub)) return '计量同步暂时中断。页面保留最近一次读数，请稍后刷新。'
+  return '交付或用量核验尚未完成，请稍后刷新。'
+}
+
 function gb(bytes) {
   if (bytes <= 0) return '0'
   const amount = bytes / 2 ** 30
@@ -43,15 +62,18 @@ function quota(sub) {
   const {plan, endAt} = sub.current
   const left = remaining(sub)
   const exhausted = sub.status === 'exhausted'
-  const status = exhausted ? '已用尽' : sub.status === 'pending_sync' || left === null ? '待同步' : '使用中'
-  return `<section class="usage-panel"><div class="quota-head"><span>本周期剩余流量</span>${badge(status, status === '使用中' ? 'good' : 'wait')}</div>
+  const status = sub.disabled ? '已停用' : exhausted ? '已用尽' : meterExpired(sub) ? '计量中断'
+    : canImport(sub) && left !== null ? '使用中' : '待同步'
+  const historical = sub.disabled || meterExpired(sub)
+  return `<section class="usage-panel"><div class="quota-head"><span>${historical ? '最近记录的剩余流量' : '本周期剩余流量'}</span>${badge(status, status === '使用中' ? 'good' : 'wait')}</div>
     ${left !== null ? `<div class="big-num">${left}<span>GB</span></div>
       <progress class="allowance" aria-label="本期剩余流量" max="${esc(plan.gb)}" value="${Math.max(0, plan.gb - sub.usedBytes / 2 ** 30)}"></progress>
       <div class="meter-note"><span>已用 ${gb(sub.usedBytes)} GB</span><span>共 ${esc(plan.gb)} GB</span></div>`
-      : `<div class="syncing">${icon('refresh-cw')}<b>用量待同步</b><span>核对本期用量后会显示剩余额度。</span></div>`}
+      : sub.disabled ? '<div class="syncing"><b>暂无用量记录</b></div>'
+        : `<div class="syncing">${icon('refresh-cw')}<b>用量待同步</b><span>核对本期用量后会显示剩余额度。</span></div>`}
     <div class="quota-foot"><div>${icon('calendar-clock')}<span>${endAt < sub.expiresAt ? '下次重置' : '本期结束'}<strong>${stamp(endAt)}</strong></span></div>${refresh()}</div>
     <p class="last-sync">${sub.syncedAt ? '最近同步时间 ' + stamp(sub.syncedAt) : '暂未取得同步记录'}${exhausted ? ' · 本期服务暂停' : ''}</p>
-    ${sub.canAccess ? link('guide', '连接设备', 'primary mobile-connect', 'monitor-smartphone') : ''}
+    ${canImport(sub) ? link('guide', '连接设备', 'primary mobile-connect', 'monitor-smartphone') : ''}
   </section>`
 }
 
@@ -104,12 +126,12 @@ export function subscription({subscription: sub, orders, view, info}) {
   const active = current(sub)
   const subtitle = active ? `本期 ${stamp(active.startAt)} 至 ${stamp(active.endAt)} · 北京时间` : ''
   const welcome = `<div class="welcome">${title(details ? '我的订阅' : '账户概览', subtitle)}
-    ${active && sub.canAccess ? link('guide', '连接设备', 'primary', 'monitor-smartphone') : refresh()}</div>`
+    ${active && canImport(sub) ? link('guide', '连接设备', 'primary', 'monitor-smartphone') : refresh()}</div>`
   const notice = info?.notice ? `<section class="notice">${icon('bell')}<span>${esc(info.notice)}</span></section>` : ''
   if (!active) return welcome + notice + empty(sub, waiting) + (details ? timeline(sub) : '')
-  const access = sub.canAccess && sub.status === 'active'
+  const access = canImport(sub)
     ? accessPanel()
-    : `<section class="access"><h2>暂时无法导入订阅</h2><p>${sub.status === 'exhausted' ? '本期流量已用尽。提前续费不会重置本期流量。' : '本期用量尚未核实，请稍后刷新。'}</p>
+    : `<section class="access"><h2>${sub.disabled ? '本期订阅已停用' : '暂时无法导入订阅'}</h2><p>${importNotice(sub)}</p>
         ${link('support', '联系支持', 'sub-link', 'arrow-right')}</section>`
   return welcome + notice + pendingNotice(waiting) + `<div class="two dash-top">${quota(sub)}${summary(sub, waiting, details)}</div>
     ${details ? access + timeline(sub) : `<div class="two dash-bottom">${access}${shortcuts()}</div>`}`

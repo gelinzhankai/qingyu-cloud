@@ -15,6 +15,11 @@ const meterMaxAge = 300
 
 var errMeter = errors.New("计量数据暂不可用")
 
+// FreshMeterReading reports whether a trusted sample is eligible at the given second.
+func FreshMeterReading(observedAt, now int64) bool {
+	return observedAt <= now && observedAt >= now-meterMaxAge
+}
+
 // ImportMeterFile reads the configured local handoff only. Absence is normal
 // between deployments. Neither filesystem nor decoder errors leave this layer.
 func (a *App) ImportMeterFile(ctx context.Context, path string) error {
@@ -76,7 +81,7 @@ func readMeter(in io.Reader) (map[string]*meterSample, error) {
 			return nil, errMeter
 		}
 		id, _ := fields["profileId"].(string)
-		if !billingProfileID.MatchString(id) {
+		if !ValidProfileID(id) {
 			continue
 		}
 		_, duplicate := rows[id]
@@ -115,7 +120,7 @@ func (a *App) importMeter(ctx context.Context, in io.Reader) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if row == nil || row.at < a.now().Unix()-meterMaxAge {
+		if row == nil || !FreshMeterReading(row.at, a.now().Unix()) {
 			continue
 		}
 		// Replayed and ineligible rows are normal in a periodic snapshot.

@@ -27,23 +27,27 @@ type billingLinks struct {
 	ClashURL string `json:"clashUrl"`
 }
 
+// ValidProfileID is also used before opening the store for a local command.
+func ValidProfileID(profileID string) bool { return billingProfileID.MatchString(profileID) }
+
 // Never return URL parser errors: they include the original private URL.
-func (a *App) validBillingURL(raw string) bool {
+func validBillingURL(host, raw string) bool {
 	if len(raw) > 4096 || !utf8.ValidString(raw) || strings.Contains(raw, "\\") || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
 		return false
 	}
 	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && strings.EqualFold(u.Host, a.deliveryHost)
+	return err == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && strings.EqualFold(u.Host, host)
 }
 
-func (a *App) validBillingLinks(l billingLinks) bool {
-	return a.validBillingURL(l.URL) && (l.ClashURL == "" || a.validBillingURL(l.ClashURL))
+// ValidDeliveryLinks validates both URLs against the configured compatibility host.
+func ValidDeliveryLinks(host, primary, clash string) bool {
+	return validBillingURL(host, primary) && (clash == "" || validBillingURL(host, clash))
 }
 
 // Compare canonical destinations across both link types without storing
 // plaintext. Only the encrypted original string is ever returned to the owner.
 func (a *App) billingFingerprint(raw string) []byte {
-	u, _ := url.Parse(raw) // Already validated by validBillingLinks.
+	u, _ := url.Parse(raw) // Already validated by ValidDeliveryLinks.
 	u.Host = strings.ToLower(u.Host)
 	u.Fragment, u.RawFragment, u.RawPath = "", "", ""
 	u.Path = path.Clean("/" + u.Path)
@@ -63,7 +67,7 @@ func billingLinkScope(userID, profileID string) string {
 func (a *App) openBillingLinks(encrypted, userID, profileID string) (billingLinks, error) {
 	s, err := unseal(a.key, encrypted, billingLinkScope(userID, profileID))
 	var links billingLinks
-	if err != nil || json.Unmarshal([]byte(s), &links) != nil || !a.validBillingLinks(links) {
+	if err != nil || json.Unmarshal([]byte(s), &links) != nil || !ValidDeliveryLinks(a.deliveryHost, links.URL, links.ClashURL) {
 		return billingLinks{}, errBillingProfile
 	}
 	return links, nil
@@ -177,7 +181,7 @@ func (a *App) DeliveryPreview(orderID string) (DeliveryPreview, error) {
 // It never contacts a remote service or edits an existing profile.
 func (a *App) Deliver(orderID, profileID, primary, clash string, gb int, expiresAt int64) error {
 	links := billingLinks{URL: primary, ClashURL: clash}
-	if !billingProfileID.MatchString(profileID) || !a.validBillingLinks(links) {
+	if !ValidProfileID(profileID) || !ValidDeliveryLinks(a.deliveryHost, primary, clash) {
 		return errBillingProfile
 	}
 	return a.commitDelivery(orderID, profileID, gb, expiresAt, links, nil)
@@ -245,7 +249,7 @@ func (a *App) commitDelivery(orderID, profileID string, gb int, expiresAt int64,
 // CurrentPeriod lets the trusted operator recover the exact measurement window
 // after a restart. Neither an exhausted quota nor missing usage changes it.
 func (a *App) CurrentPeriod(profileID string) (startAt, endAt int64, err error) {
-	if !billingProfileID.MatchString(profileID) {
+	if !ValidProfileID(profileID) {
 		return 0, 0, errBillingProfile
 	}
 	now := a.now().Unix()
@@ -267,7 +271,7 @@ func (a *App) SyncUsage(profileID string, startAt, usedBytes, observedAt int64) 
 }
 
 // DisableManagedWithUsage accepts the same evidence as a file-based stop.
-// A retry of an already applied stop cannot change the final reading.
+// A later terminal sample may include traffic flushed after the initial stop.
 func (a *App) DisableManagedWithUsage(profileID string, startAt, usedBytes, observedAt int64) error {
 	return a.recordUsage(context.Background(), meterSample{profile: profileID, start: startAt, used: usedBytes, at: observedAt, disabled: true}, true)
 }
@@ -275,7 +279,7 @@ func (a *App) DisableManagedWithUsage(profileID string, startAt, usedBytes, obse
 // Validate against the current period under the store's immediate write lock.
 // Only the ordinary usage command may submit historical or unmanaged samples.
 func (a *App) recordUsage(ctx context.Context, s meterSample, managedOnly bool) error {
-	if !billingProfileID.MatchString(s.profile) || s.start <= 0 || s.used < 0 || s.at < s.start {
+	if !ValidProfileID(s.profile) || s.start <= 0 || s.used < 0 || s.at < s.start {
 		return errBillingUsage
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -284,7 +288,7 @@ func (a *App) recordUsage(ctx context.Context, s meterSample, managedOnly bool) 
 	}
 	defer tx.Rollback()
 	now := a.now().Unix()
-	if s.at > now || (managedOnly && s.at < now-meterMaxAge) {
+	if s.at > now || (managedOnly && !FreshMeterReading(s.at, now)) {
 		return errBillingUsage
 	}
 	var orderID string
@@ -306,10 +310,18 @@ func (a *App) recordUsage(ctx context.Context, s meterSample, managedOnly bool) 
 	if managedOnly && !managed {
 		return errBillingUsage
 	}
-	if disabled && s.disabled && previousAt.Valid && previousAt.Int64 == s.at && previous.Int64 == s.used {
-		return nil
+	if disabled {
+		if !managedOnly || !s.disabled {
+			return errBillingUsage
+		}
+		if previous.Valid && previous.Int64 == s.used {
+			if previousAt.Int64 == s.at {
+				return nil
+			}
+			return errBillingUsage
+		}
 	}
-	if disabled || (previous.Valid && (previousAt.Int64 >= s.at || previous.Int64 > s.used)) {
+	if previous.Valid && (previousAt.Int64 >= s.at || previous.Int64 > s.used) {
 		return errBillingUsage
 	}
 	err = billingWriteOne(tx, `INSERT INTO billing_usage(order_id,used_bytes,observed_at) VALUES(?,?,?)
@@ -318,6 +330,10 @@ func (a *App) recordUsage(ctx context.Context, s meterSample, managedOnly bool) 
 		orderID, s.used, s.at)
 	if err != nil {
 		return err
+	}
+	if disabled {
+		// Corrections affect only usage. The original stop and its audit are final.
+		return tx.Commit()
 	}
 	quota := gb << 30
 	if s.disabled {

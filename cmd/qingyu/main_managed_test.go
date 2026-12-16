@@ -90,11 +90,11 @@ func TestLocalManagedStopWithFinalReading(t *testing.T) {
 		return fmt.Sprintf(`{"profileId":"%s","startAt":%d,"observedAt":%d,"usedBytes":%d}`, profile, from, at, used)
 	}
 	call("usage", sample(start, now-500, 100), true)
-	valid := sample(start, now, 150)
+	valid := sample(start, now-10, 150)
 	for _, invalid := range []string{
 		sample(start+1, now, 150), sample(start, now+3600, 150), sample(start, now-301, 150), sample(start, now-500, 150), sample(start, now, 99),
 		strings.Replace(valid, fmt.Sprintf(`,"startAt":%d`, start), "", 1),
-		strings.Replace(valid, fmt.Sprintf(`,"observedAt":%d`, now), "", 1),
+		strings.Replace(valid, fmt.Sprintf(`,"observedAt":%d`, now-10), "", 1),
 		strings.Replace(valid, `,"usedBytes":150`, "", 1),
 		strings.Replace(valid, `"usedBytes":150`, `"usedBytes":null`, 1),
 		strings.Replace(valid, `"usedBytes":150`, `"usedBytes":99,"usedBytes":150`, 1),
@@ -105,11 +105,20 @@ func TestLocalManagedStopWithFinalReading(t *testing.T) {
 	}
 	call("disable-managed", valid, true)
 	call("disable-managed", valid, true)
-	call("disable-managed", sample(start, now, 151), false)
+	call("usage", sample(start, now, 175), false)
+	for _, invalid := range []string{
+		sample(start, now-10, 151), sample(start, now-11, 175), sample(start, now-9, 149),
+		sample(start, now-9, 150), sample(start+1, now, 175), sample(start, now-301, 175),
+	} {
+		call("disable-managed", invalid, false)
+	}
+	call("disable-managed", sample(start, now, 175), true)
+	call("disable-managed", sample(start, now, 175), true)
+	call("disable-managed", valid, false)
 	var used, at, audits int64
 	err := db.QueryRow(`SELECT u.used_bytes,u.observed_at,(SELECT count(*) FROM audit_log WHERE action='subscription.disable')
 		FROM billing_usage u JOIN billing_managed_profiles m ON m.order_id=u.order_id WHERE m.disabled_at IS NOT NULL`).Scan(&used, &at, &audits)
-	if err != nil || used != 150 || at != now || audits != 1 {
+	if err != nil || used != 175 || at != now || audits != 1 {
 		t.Fatal("measured disable lost a reading or duplicated the audit", err)
 	}
 }

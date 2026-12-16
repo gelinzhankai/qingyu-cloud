@@ -185,6 +185,11 @@ type Observation struct {
 	CheckedAt int64  `json:"checkedAt"`
 }
 
+// Timely checks the observation window both before opening a store and at commit.
+func (v Observation) Timely(now int64) bool {
+	return v.CheckedAt > 0 && v.CheckedAt <= now+5 && now-v.CheckedAt <= int64((7*24*time.Hour)/time.Second)
+}
+
 func (a *App) RecordChecks(checks []Observation) error {
 	tx, e := a.db.Begin()
 	if e != nil {
@@ -199,7 +204,7 @@ func (a *App) RecordChecks(checks []Observation) error {
 		}
 		next := []statusRecord{{ID: v.ID, Name: name, Status: v.Status, Detail: v.Detail}}
 		old := []statusRecord{{ID: v.ID, Name: name}}
-		if v.CheckedAt <= 0 || v.CheckedAt > now+5 || now-v.CheckedAt > int64((7*24*time.Hour)/time.Second) || !validateStatuses(next, old, kind == "line", v.CheckedAt) {
+		if !v.Timely(now) || !validateStatuses(next, old, kind == "line", v.CheckedAt) {
 			return errObservation
 		}
 		if _, e = tx.Exec("UPDATE service_status SET status=?,detail=?,checked_at=? WHERE id=? AND checked_at<?", v.Status, next[0].Detail, v.CheckedAt, v.ID, v.CheckedAt); e != nil {

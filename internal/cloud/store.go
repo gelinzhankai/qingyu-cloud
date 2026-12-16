@@ -31,6 +31,9 @@ const (
 	requireNew
 )
 
+// Opening an authenticated store applies pending migrations, including when
+// the caller only intends to check, preview or back up data. The release
+// procedure takes its pre-upgrade snapshot with the previous binary.
 func openDatabase(path string, key [32]byte, mode openMode) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {

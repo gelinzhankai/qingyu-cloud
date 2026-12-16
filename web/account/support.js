@@ -1,6 +1,6 @@
 import { esc, icon } from '../shared/html.js'
 import { action, alert, badge, blank, link, refresh, stamp, submit, tip, title } from './ui.js'
-import { accessPanel } from './subscription.js'
+import { accessPanel, canImport, importNotice } from './subscription.js'
 
 export const platforms = [
   ['Windows', 'Clash Verge Rev', 'FlClash'],
@@ -15,9 +15,8 @@ export function deviceIndex(device) {
 }
 
 function importStep(sub, client) {
-  if (!sub.canAccess || sub.status !== 'active') {
-    const message = sub.status === 'none' ? '请先开通月付套餐。' : sub.status === 'pending_sync' ? '交付或用量同步尚未完成。' : '当前订阅不可用，请查看订阅状态。'
-    return `<div class="guide-note">${icon('package-check')}<div>${message}${link('subscription', '我的订阅', 'link', 'arrow-right')}</div></div>`
+  if (!canImport(sub)) {
+    return `<div class="guide-note">${icon('package-check')}<div>${importNotice(sub)}${link('subscription', '我的订阅', 'link', 'arrow-right')}</div></div>`
   }
   return accessPanel(['v2rayNG', 'Shadowrocket'].includes(client) ? 'url' : 'clashUrl', true)
 }
@@ -27,7 +26,7 @@ export function guide({device, client, step, subscription: sub}) {
   const app = platform[client]
   const panes = [
     ['安装客户端', `从应用商店或项目官方发布页获取 ${app}，选择 ${platform[0]} 对应的版本。安装完成后打开客户端，找到订阅管理。`],
-    ['导入订阅', `在 ${app} 的订阅管理中添加远程订阅，粘贴地址并保存，随后更新订阅。若客户端支持扫码，也可用另一台设备展示二维码。`],
+    ['导入订阅', canImport(sub) ? `在 ${app} 的订阅管理中添加远程订阅，粘贴地址并保存，随后更新订阅。若客户端支持扫码，也可用另一台设备展示二维码。` : '请先确认本期订阅可用。'],
     ['检查连接', `在 ${app} 中选择一条线路并开启连接。确认客户端显示已连接后，尝试打开常用网页。若未能访问，请检查订阅有效期和线路状态。`]
   ]
   const tiles = platforms.map(([name], i) => `<button type="button" data-action="device" data-value="${i}" aria-pressed="${i === device}">

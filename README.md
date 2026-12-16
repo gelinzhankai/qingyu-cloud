@@ -34,6 +34,10 @@ go build -trimpath -o bin/qingyu.exe ./cmd/qingyu
 
 浏览器打开 [127.0.0.1:7480](http://127.0.0.1:7480/)。默认数据库与随机密钥保存在 `run/`。首次启动没有默认管理员。不要把正式数据、备份或登录卡拷进开发目录。Linux 下把可执行文件名改为 `bin/qingyu`。
 
+默认回环 HTTP 环境生成的托管订阅地址也是 HTTP。网页只允许复制 HTTPS 订阅地址或为其生成二维码，默认环境会拒绝这两项操作。验收导入功能时，请使用隔离的 HTTPS 入口，并将 `QY_ORIGIN` 设为相同的 HTTPS 来源。
+
+**升级前请先用当前运行的旧版程序备份。** 新版本执行 `check`、`backup`、`preview`、`period` 或启动服务时，都可能在打开旧库时自动迁移。确认旧版快照可恢复后，再用候选程序执行 `check`，详见[备份和恢复](docs/operations.md#备份和恢复)。
+
 ## 回归
 
 ```powershell

@@ -189,7 +189,7 @@ func TestBillingManagedMigrationKeepsManualService(t *testing.T) {
 	}
 	client := billingClient{app: updated, cookies: alice.cookies}
 	client.at(start + 601)
-	if s := client.subscription(t, "active"); s.Current == nil || s.Current.OrderID != id || s.UsedBytes == nil || *s.UsedBytes != 10 {
+	if s := client.subscription(t, "active"); s.Current == nil || s.Current.OrderID != id || s.UsedBytes == nil || *s.UsedBytes != 10 || s.Disabled || s.MeterExpiresAt != 0 {
 		t.Fatal("migration changed prior terms or accounting")
 	}
 	var links billingLinks
@@ -236,10 +236,13 @@ func TestBillingManagedUsageStopAndAudit(t *testing.T) {
 		assertFeedDenied(t, managedFetch(app, "GET", path))
 	}
 	g.at(from + 600)
+	if s := alice.subscription(t, "active"); s.Disabled || s.MeterExpiresAt != from+601 {
+		t.Error("missing first invalid second at the ten-minute boundary")
+	}
 	checkManagedFeeds(t, app, paths, managedRawFirst, managedClashFirst, 100, 0, end)
 	g.at(from + 601)
 	s := alice.subscription(t, "pending_sync")
-	if s.UsedBytes == nil || *s.UsedBytes != 0 || s.SyncedAt != from {
+	if s.UsedBytes == nil || *s.UsedBytes != 0 || s.SyncedAt != from || s.Disabled || s.MeterExpiresAt != from+601 {
 		t.Fatal("stale observation lost its timestamp")
 	}
 	assertFeedDenied(t, managedFetch(app, "GET", paths.URL))
@@ -267,7 +270,9 @@ func TestBillingManagedUsageStopAndAudit(t *testing.T) {
 	if err := cli.DisableManaged(billingAliasB); err != nil {
 		t.Fatal("disable cannot be retried")
 	}
-	bob.subscription(t, "pending_sync")
+	if s := bob.subscription(t, "pending_sync"); !s.Disabled || s.UsedBytes == nil || *s.UsedBytes != 9 || s.SyncedAt != from+606 {
+		t.Fatal("permanent stop missing or last reading unavailable")
+	}
 	assertFeedDenied(t, managedFetch(app, "GET", bpaths.URL))
 	g.at(from + 607)
 	if app.SyncUsage(billingAliasB, from, 12, from+607) == nil {
@@ -424,6 +429,36 @@ func TestBillingManagedEncryptedSnapshotAndRevocation(t *testing.T) {
 	}
 	client.subscription(t, "pending_sync")
 	assertFeedDenied(t, managedFetch(restored, "GET", paths.ClashURL))
+}
+
+func TestBillingManagedNoReadingStopAndPeriodLimit(t *testing.T) {
+	g := billingFixture(t)
+	alice, bob, admin := g.signedIn(t, "register", "alice"), g.signedIn(t, "register", "bob"), g.signedIn(t, "admin", "operator")
+	start, end := billingAt("2027-01-31"), billingAt("2027-02-28")
+	if err := g.app.DeliverManaged(alice.approved(t, admin, "light", "new", 1), billingAlias, 100, end, []byte(managedRawFirst), []byte(managedClashFirst)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.app.DeliverManaged(bob.approved(t, admin, "light", "new", 1), billingAliasB, 100, end, []byte(managedRawNext), []byte(managedClashNext)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.app.DisableManaged(billingAlias); err != nil {
+		t.Fatal(err)
+	}
+	if s := alice.subscription(t, "pending_sync"); !s.Disabled || s.UsedBytes != nil || s.MeterExpiresAt != 0 {
+		t.Error("permanent stop without a sample not reported")
+	}
+	g.at(end - 10)
+	bob = g.signedIn(t, "login", "bob")
+	if err := g.app.SyncUsage(billingAliasB, start, 500, end-10); err != nil {
+		t.Fatal(err)
+	}
+	if s := bob.subscription(t, "active"); s.MeterExpiresAt != end || s.Disabled {
+		t.Error("meter deadline must not extend beyond the current term")
+	}
+	g.at(end)
+	if s := bob.subscription(t, "expired"); s.Disabled || s.MeterExpiresAt != 0 {
+		t.Fatal("old meter deadline attached to expired term")
+	}
 }
 
 func TestBillingManagedAtomicDeliveryAndFeedLimit(t *testing.T) {

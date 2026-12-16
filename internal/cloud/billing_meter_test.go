@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -182,6 +183,146 @@ func TestBillingMeterConcurrentMeasuredStop(t *testing.T) {
 	var count int
 	if err := g.app.db.QueryRow("SELECT count(*) FROM audit_log WHERE action='subscription.disable' AND target=?", id).Scan(&count); err != nil || count != 1 {
 		t.Fatal("expected one stop audit")
+	}
+}
+
+func TestBillingMeterLateStopOnlyAdvancesFinalCounter(t *testing.T) {
+	g := billingFixture(t)
+	alice, admin := g.signedIn(t, "register", "alice"), g.signedIn(t, "admin", "operator")
+	a := g.app
+	start, end := billingAt("2027-01-31"), billingAt("2027-02-28")
+	id := alice.approved(t, admin, "light", "new", 1)
+	if err := a.DeliverManaged(id, billingAlias, 100, end, []byte(managedRawFirst), []byte(managedClashFirst)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SyncUsage(billingAlias, start, 100, start); err != nil {
+		t.Fatal(err)
+	}
+	paths := managedPaths(t, alice)
+	g.at(start + 1)
+	if err := a.DisableManagedWithUsage(billingAlias, start, 150, start+1); err != nil {
+		t.Fatal(err)
+	}
+	g.at(start + 400)
+	apply := func(row string) {
+		t.Helper()
+		if err := a.importMeter(t.Context(), strings.NewReader(meterBatch(row))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, invalid := range []string{
+		meterRow(billingAlias, start, start+99, 200, true),
+		meterRow(billingAlias, start, start+101, 150, true),
+		meterRow(billingAlias, start, start+101, 149, true),
+		meterRow(billingAlias, start, start+101, 200, false),
+		meterRow(billingAlias, start+1, start+101, 200, true),
+		meterRow(billingAliasB, start, start+101, 200, true),
+		meterRow(billingAlias, start, start+401, 200, true),
+	} {
+		apply(invalid)
+	}
+	if s := alice.subscription(t, "pending_sync"); s.UsedBytes == nil || *s.UsedBytes != 150 || s.SyncedAt != start+1 {
+		t.Fatal("ineligible terminal sample changed the stopped profile")
+	}
+	apply(meterRow(billingAlias, start, start+100, 175, true))
+	apply(meterRow(billingAlias, start, start+100, 200, true))
+	if s := alice.subscription(t, "pending_sync"); s.UsedBytes == nil || *s.UsedBytes != 175 || s.SyncedAt != start+100 {
+		t.Fatal("late final sample not recorded exactly once at five-minute boundary")
+	}
+
+	// Race the file import with a separate process's SQLite connection.
+	var path string
+	if err := a.db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	conf := Config{Database: path, Origin: a.origin, Key: a.key}
+	cli, err := OpenExisting(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	cli.now = a.now
+	batch := meterBatch(meterRow(billingAlias, start, start+102, 210, true))
+	meter := filepath.Join(t.TempDir(), "readings.json")
+	if err := os.WriteFile(meter, []byte(batch), 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+			done <- a.importMeter(t.Context(), strings.NewReader(batch))
+		} else {
+			done <- a.ImportMeterFile(t.Context(), meter)
+		}
+	}()
+	manual := cli.DisableManagedWithUsage(billingAlias, start, 190, start+101)
+	if file := <-done; file != nil || manual != nil && manual != errBillingUsage {
+		t.Fatalf("concurrent stop correction failed: file=%v manual=%v", file, manual)
+	}
+	if err := cli.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := OpenExisting(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	alice.app = restarted
+	alice.at(start + 401)
+	if s := alice.subscription(t, "pending_sync"); s.UsedBytes == nil || *s.UsedBytes != 210 || s.SyncedAt != start+102 {
+		t.Fatal("newest terminal sample lost after restart")
+	}
+	assertFeedDenied(t, managedFetch(restarted, "GET", paths.URL))
+	assertFeedDenied(t, managedFetch(restarted, "GET", paths.ClashURL))
+	if restarted.SyncUsage(billingAlias, start, 250, start+401) == nil {
+		t.Fatal("ordinary sample after restart accepted")
+	}
+	alice.at(end)
+	if restarted.DisableManagedWithUsage(billingAlias, start, 300, end-1) == nil {
+		t.Fatal("accepted a correction after the end of the period")
+	}
+	var disabledAt, audits, usageAudits int64
+	err = restarted.db.QueryRow(`SELECT disabled_at,
+		(SELECT count(*) FROM audit_log WHERE action='subscription.disable' AND target=m.order_id),
+		(SELECT count(*) FROM audit_log WHERE action='usage.sync' AND target=m.order_id)
+		FROM billing_managed_profiles m WHERE order_id=?`, id).Scan(&disabledAt, &audits, &usageAudits)
+	if err != nil || disabledAt != start+1 || audits != 1 || usageAudits != 1 {
+		t.Fatal("terminal correction changed the stop time or audit history", err)
+	}
+}
+
+func TestBillingMeterForcedStopAfterRejectedRegression(t *testing.T) {
+	g := billingFixture(t)
+	alice, admin := g.signedIn(t, "register", "alice"), g.signedIn(t, "admin", "operator")
+	a := g.app
+	start, end := billingAt("2027-01-31"), billingAt("2027-02-28")
+	id := alice.approved(t, admin, "light", "new", 1)
+	if err := a.DeliverManaged(id, billingAlias, 100, end, []byte(managedRawFirst), []byte(managedClashFirst)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SyncUsage(billingAlias, start, 150, start); err != nil {
+		t.Fatal(err)
+	}
+	g.at(start + 1)
+	if a.DisableManagedWithUsage(billingAlias, start, 149, start+1) == nil {
+		t.Fatal("decreased stop counter accepted")
+	}
+	alice.subscription(t, "active")
+	if err := a.DisableManaged(billingAlias); err != nil {
+		t.Fatal(err)
+	}
+	if s := alice.subscription(t, "pending_sync"); s.UsedBytes == nil || *s.UsedBytes != 150 || s.SyncedAt != start {
+		t.Fatal("forced stop changed prior reading")
+	}
+	g.at(start + 2)
+	if err := a.DisableManagedWithUsage(billingAlias, start, 175, start+2); err != nil {
+		t.Fatal("trusted final reading after forced stop rejected", err)
+	}
+	if s := alice.subscription(t, "pending_sync"); s.UsedBytes == nil || *s.UsedBytes != 175 {
+		t.Fatal("late correction after forced stop lost")
 	}
 }
 

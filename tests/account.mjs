@@ -115,6 +115,93 @@ test('找回账号后只展示新恢复码，旧会话不进入工作区', async
   assert.equal(ui.find('input[name=password]').value, '')
 })
 
+async function recoverAccount(t, result = {recoveryCode: code}) {
+  const ui = await open(t, '', {'/session': {user: null}, 'POST /recover': result})
+  await ui.click('忘记密码')
+  await ui.submit({...credentials, recoveryCode: 'b'.repeat(32), confirmPassword: credentials.password})
+  return ui
+}
+
+function visibility(ui, hidden) {
+  Object.defineProperty(ui.document, 'hidden', {value: hidden, configurable: true})
+  ui.document.dispatchEvent(new ui.window.Event('visibilitychange'))
+}
+
+test('找回后的恢复码离开页面即遮蔽，重返时只有最新核验确认未登录才恢复', async t => {
+  const ui = await recoverAccount(t)
+  const root = ui.find('#account')
+  visibility(ui, true)
+  assert.ok(root.inert && root.hasAttribute('data-checking'))
+  const first = Promise.withResolvers()
+  ui.responses['/session'] = () => first.promise
+  visibility(ui, false)
+  assert.ok(root.inert)
+  visibility(ui, true)
+  first.resolve({user: null})
+  await tick()
+  assert.ok(root.inert && root.hasAttribute('data-checking'))
+  const second = Promise.withResolvers()
+  ui.responses['/session'] = () => second.promise
+  visibility(ui, false)
+  assert.ok(root.inert)
+  second.resolve({user: null})
+  await tick()
+  assert.equal(root.inert, false)
+  assert.equal(ui.content('code'), code)
+  await ui.click('我已保存恢复码')
+  assert.ok(ui.find('form[data-form=login]'))
+})
+
+for (const [signal, response] of [['focus', {user}], ['pageshow', {}], ['visibilitychange', error(503, '暂时无法连接')]]) {
+  test('找回后 ' + signal + ' 检测到已登录或无法核对时销毁恢复码', async t => {
+    const ui = await recoverAccount(t)
+    ui.responses['/session'] = response
+    if (signal === 'visibilitychange') {
+      visibility(ui, true)
+      visibility(ui, false)
+    } else ui.window.dispatchEvent(new ui.window.Event(signal))
+    assert.equal(ui.find('#account').inert, true)
+    await tick()
+    assert.equal(ui.find('code'), null)
+    assert.match(ui.content('body'), response.user ? /reader@example.test/ : /核对登录状态/)
+    ui.responses['/session'] = {user: null}
+    ui.window.dispatchEvent(new ui.window.Event('focus'))
+    await tick()
+    assert.equal(ui.find('code'), null)
+  })
+}
+
+for (const hidden of [false, true]) {
+  test('身份广播立即销毁' + (hidden ? '后台' : '前台') + '恢复码，迟到的匿名回执不得恢复', async t => {
+    const ui = await recoverAccount(t)
+    const stale = Promise.withResolvers()
+    ui.responses['/session'] = () => stale.promise
+    ui.window.dispatchEvent(new ui.window.Event('focus'))
+    if (hidden) visibility(ui, true)
+    ui.responses['/session'] = {user}
+    ui.window.dispatchEvent(new ui.window.Event('qy-session-change'))
+    assert.equal(ui.find('code'), null)
+    if (hidden) visibility(ui, false)
+    stale.resolve({user: null})
+    await tick()
+    assert.equal(ui.find('code'), null)
+    assert.match(ui.content('body'), /reader@example.test/)
+  })
+}
+
+test('找回请求未返回时收到换号广播，后台晚到的恢复码也不展示', async t => {
+  const pending = Promise.withResolvers()
+  const ui = await recoverAccount(t, () => pending.promise)
+  visibility(ui, true)
+  ui.window.dispatchEvent(new ui.window.Event('qy-session-change'))
+  pending.resolve({recoveryCode: code})
+  await tick()
+  assert.equal(ui.find('code'), null)
+  visibility(ui, false)
+  await tick()
+  assert.equal(ui.find('code'), null)
+})
+
 test('空订阅不显示假流量、链接或审核操作，侧栏可折叠，手机抽屉可用 Esc 退出', async t => {
   const ui = await open(t)
   assert.equal(ui.all('nav button').length, 9)
@@ -207,6 +294,117 @@ test('未知用量不会显示成零或发放凭据，过期后给出重新开�
   await ui.click('账户概览', 'nav')
   assert.match(ui.content(), /到期.*重新开通/)
   assert.doesNotMatch(ui.content(), /复制订阅|二维码/)
+})
+
+for (const measured of [true, false]) {
+  test('永久停用的本期配置明确说明停用原因，' + (measured ? '保留最近读数' : '不虚构读数'), async t => {
+    const stopped = {...active, disabled: true, status: 'pending_sync', canAccess: false}
+    if (!measured) Object.assign(stopped, {usedBytes: null, syncedAt: 0})
+    const ui = await open(t, '?view=subscription', {'/subscription': stopped})
+    assert.match(ui.content(), /本期.*已永久停用/)
+    assert.doesNotMatch(ui.content(), /稍后刷新|待同步|使用中|复制订阅|二维码/)
+    if (measured) assert.match(ui.content(), /已用 0\.5 GB.*最近同步/)
+    else assert.doesNotMatch(ui.content(), /已用 0 GB/)
+    await ui.click('连接设备', 'nav')
+    await ui.click('下一步')
+    assert.match(ui.content(), /本期.*已永久停用/)
+    assert.doesNotMatch(ui.content(), /同步尚未完成|复制订阅|二维码/)
+  })
+}
+
+const lastSecond = {...active, syncedAt: now-600, meterExpiresAt: now+1}
+
+test('托管计量到期自动核对，网络中断时移除导入及旧地址并保留最近读数', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: now*1000})
+  const ui = await open(t, '?view=subscription', {'/subscription': lastSecond,
+    'POST /access': {url: 'https://profile.invalid/sample', clashUrl: ''}})
+  await ui.click('复制订阅')
+  const manual = ui.find('dialog input')
+  assert.ok(manual)
+  ui.responses['/subscription'] = error(503, '暂时连不上服务')
+  t.mock.timers.tick(999)
+  assert.match(ui.content(), /使用中/)
+  t.mock.timers.tick(1)
+  await tick()
+  assert.equal(ui.calls.filter(c => c.endpoint === '/subscription').length, 2)
+  assert.equal(manual.value, '')
+  assert.doesNotMatch(ui.content(), /使用中|复制订阅|二维码/)
+  assert.match(ui.content(), /已用 0\.5 GB.*最近同步/)
+  assert.match(ui.content(), /计量.*中断|用量.*过期/)
+  ui.responses['/subscription'] = {...active, syncedAt: now+1, meterExpiresAt: now+602}
+  await ui.click('刷新')
+  assert.ok(ui.button('复制订阅'))
+})
+
+test('计量失效重查先隐藏导入，迟到的访问回执不能在新状态下写入剪贴板', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: now*1000})
+  const access = Promise.withResolvers(), check = Promise.withResolvers()
+  const ui = await open(t, '?view=guide', {'/subscription': lastSecond, 'POST /access': () => access.promise})
+  let copied
+  Object.defineProperty(ui.navigator, 'clipboard', {value: {writeText: async value => { copied = value }}})
+  await ui.click('下一步')
+  await ui.click('复制订阅')
+  ui.responses['/subscription'] = () => check.promise
+  t.mock.timers.tick(1000)
+  await tick()
+  assert.doesNotMatch(ui.content(), /复制订阅|二维码/)
+  access.resolve({url: 'https://profile.invalid/a', clashUrl: 'https://profile.invalid/b'})
+  await tick()
+  assert.equal(copied, undefined)
+  check.resolve({...lastSecond, canAccess: false, disabled: true, status: 'pending_sync'})
+  await tick()
+  assert.match(ui.content(), /已永久停用/)
+})
+
+test('托管计量续期后按新截止再次核对，旧的使用中响应不恢复导入或循环请求', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: now*1000})
+  const ui = await open(t, '', {'/subscription': lastSecond})
+  ui.responses['/subscription'] = {...active, syncedAt: now+1, meterExpiresAt: now+602}
+  t.mock.timers.tick(1000)
+  await tick()
+  assert.match(ui.content(), /使用中/)
+  t.mock.timers.tick(601000)
+  await tick()
+  assert.doesNotMatch(ui.content(), /使用中|复制订阅|二维码/)
+  assert.match(ui.content(), /计量.*中断|用量.*过期/)
+  t.mock.timers.tick(10000)
+  await tick()
+  assert.equal(ui.calls.filter(c => c.endpoint === '/subscription').length, 3)
+})
+
+test('兼容交付没有托管计量截止时间，保留原授权规则', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: now*1000})
+  const ui = await open(t, '?view=subscription', {'/subscription': {...active, syncedAt: now-610}})
+  t.mock.timers.tick(700000)
+  await tick()
+  assert.match(ui.content(), /使用中/)
+  assert.ok(ui.button('二维码'))
+  assert.equal(ui.calls.filter(c => c.endpoint === '/subscription').length, 1)
+})
+
+test('本机时间超过服务端账期，不展示导入也不反复发送查询', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: period.endAt*1000 + 10000})
+  const ui = await open(t, '?view=subscription', {'/subscription': active})
+  t.mock.timers.tick(1000)
+  await tick()
+  assert.doesNotMatch(ui.content(), /使用中|复制订阅|二维码/)
+  assert.equal(ui.calls.filter(c => c.endpoint === '/subscription').length, 1)
+})
+
+test('设备休眠跨过计量截止，定时器执行前返回的授权也不得复制', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: now*1000})
+  const access = Promise.withResolvers()
+  const ui = await open(t, '?view=subscription', {'/subscription': lastSecond, 'POST /access': () => access.promise})
+  let copied = false
+  Object.defineProperty(ui.navigator, 'clipboard', {value: {writeText: async () => { copied = true }}})
+  await ui.click('复制订阅')
+  t.mock.timers.setTime((now+10)*1000)
+  access.resolve({url: 'https://profile.invalid/sample', clashUrl: ''})
+  await tick()
+  assert.equal(copied, false)
+  ui.window.dispatchEvent(new ui.window.Event('focus'))
+  await tick()
+  assert.doesNotMatch(ui.content(), /使用中|复制订阅|二维码/)
 })
 
 test('已经换档预约时续费从最后一期接续，额度按 2 的 30 次方计算', async t => {
@@ -392,9 +590,17 @@ test('应用缺验证范围、时间超前或观测类型不符时不显示有�
 test('服务端拒绝授权后移除导入操作，不留下可重用地址', async t => {
   const ui = await open(t, '?view=subscription', { '/subscription': active, 'POST /access': error(403, '订阅不可用') })
   await ui.click('复制订阅')
-  assert.doesNotMatch(ui.content(), /复制订阅|二维码/)
+  assert.doesNotMatch(ui.content(), /使用中|复制订阅|二维码/)
   assert.match(ui.content(), /订阅不可用/)
   assert.equal(ui.find('dialog[open]'), null)
+})
+
+test('授权被拒后重查永久停用状态，不等下一次计量到期', async t => {
+  const ui = await open(t, '?view=subscription', {'/subscription': active, 'POST /access': error(403, '订阅不可用')})
+  ui.responses['/subscription'] = {...active, status: 'pending_sync', disabled: true, canAccess: false}
+  await ui.click('复制订阅')
+  assert.match(ui.content(), /已永久停用/)
+  assert.doesNotMatch(ui.content(), /使用中|复制订阅|二维码/)
 })
 
 test('小于 0.01 GB 的余量不显示为 0，也不模拟已耗尽状态', async t => {
@@ -481,6 +687,108 @@ test('提交回复时连接中断，刷新核对已送达消息后不保留重�
   assert.equal(ui.posts('/tickets/t1/reply').length, 1)
 })
 
+
+const repeatMessage = {by: 'user', body: '请再核对一下', createdAt: now}
+const repeatTicket = {id: 'repeated', subject: '同一问题', status: 'open', createdAt: now, updatedAt: now, messages: [repeatMessage]}
+
+for (const reply of [false, true]) {
+  const kind = reply ? '回复' : '创建'
+  const path = reply ? '/tickets/repeated/reply' : '/tickets'
+  const input = reply ? {body: repeatMessage.body} : {subject: repeatTicket.subject, body: repeatMessage.body}
+  const submitLabel = reply ? '发送回复' : '提交工单'
+  async function form(t, response) {
+    const ui = await open(t, '?view=support', {'/tickets': {tickets: [repeatTicket]}, ['POST ' + path]: response})
+    if (reply) {
+      ui.find('.ticket-row').click()
+      await tick()
+    }
+    await ui.submit(input)
+    return ui
+  }
+  test(kind + '工单时锁定已提交的输入，明确失败后保留内容并恢复编辑', async t => {
+    const pending = Promise.withResolvers()
+    const ui = await form(t, () => pending.promise)
+    const fields = ui.all('form input, form textarea')
+    assert.ok(fields.length && fields.every(field => field.readOnly))
+    pending.reject(error(422, '需要调整内容'))
+    await tick()
+    assert.ok(fields.every(field => !field.readOnly && field.isConnected))
+    assert.equal(ui.find('textarea').value, input.body)
+    assert.equal(ui.button(submitLabel).disabled, false)
+  })
+
+  for (const delivered of [true, false]) {
+    const status = delivered ? 502 : 503
+    test(kind + '工单收到 ' + status + ' 先锁定，刷新核对仅认可新增的同文消息', async t => {
+      const ui = await form(t, error(status, '上游服务不可用'))
+      assert.equal(ui.button(submitLabel).disabled, true)
+      assert.equal(ui.find('textarea').value, input.body)
+      ui.find('form').requestSubmit()
+      await tick()
+      assert.equal(ui.posts(path).length, 1)
+      const newTicket = {...repeatTicket, id: 'different'}
+      const messages = [...repeatTicket.messages, {...repeatMessage, by: 'admin'}]
+      if (delivered) messages.push(repeatMessage)
+      ui.responses['/tickets'] = {tickets: reply ? [{...repeatTicket, messages}] : delivered ? [newTicket, repeatTicket] : [repeatTicket]}
+      await ui.click('刷新核对', 'form')
+      assert.equal(ui.button(submitLabel).disabled, false)
+      assert.equal(ui.find('textarea').value, delivered ? '' : input.body)
+      assert.equal(ui.posts(path).length, 1)
+    })
+  }
+
+  test(kind + '工单的成功回执若只复用旧工单和同文消息，保留草稿并重新核对', async t => {
+    const ui = await form(t, {ticket: repeatTicket})
+    assert.equal(ui.find('textarea').value, input.body)
+    assert.equal(ui.calls.filter(c => c.endpoint === '/tickets').length, 2)
+    assert.equal(ui.posts(path).length, 1)
+  })
+}
+
+test('回复回执的末条必须来自本次用户，刷新核对则允许随后已有支持回复', async t => {
+  const reply = {...repeatMessage, body: '新的补充说明'}
+  const mixed = {...repeatTicket, messages: [repeatMessage, reply, {...reply, by: 'admin'}]}
+  const ui = await open(t, '?view=support', {
+    '/tickets': {tickets: [repeatTicket]}, 'POST /tickets/repeated/reply': {ticket: mixed}
+  })
+  ui.find('.ticket-row').click()
+  await tick()
+  await ui.submit({body: reply.body})
+  assert.equal(ui.find('textarea').value, reply.body)
+  ui.responses['/tickets'] = {tickets: [mixed]}
+  await ui.submit({body: reply.body})
+  assert.equal(ui.find('textarea').value, '')
+  assert.equal(ui.all('.messages li').length, 3)
+})
+
+test('刷新后未找到待核对的回复时保留发送锁，不能把原消息误作新回复', async t => {
+  const ui = await open(t, '?view=support', {
+    '/tickets': {tickets: [repeatTicket]}, 'POST /tickets/repeated/reply': error(0, '中断')
+  })
+  ui.find('.ticket-row').click()
+  await tick()
+  await ui.submit({body: repeatMessage.body})
+  ui.responses['/tickets'] = {tickets: [], nextCursor: 'more'}
+  ui.responses['/tickets?before=more'] = {tickets: [repeatTicket]}
+  await ui.click('刷新核对', 'form')
+  await ui.click('加载更早')
+  assert.equal(ui.button('发送回复').disabled, true)
+  await ui.click('刷新核对', 'form')
+  assert.equal(ui.button('发送回复').disabled, false)
+  assert.equal(ui.find('textarea').value, repeatMessage.body)
+})
+
+test('核对工单时返回缺失列表的 200 响应，继续保留草稿且须重新读取', async t => {
+  const ui = await open(t, '?view=support', {'POST /tickets': error(0, '中断')})
+  await ui.submit({subject: '工单核验', body: '内容保留'})
+  ui.responses['/tickets'] = {}
+  await ui.click('刷新核对', 'form')
+  assert.equal(ui.find('form'), null)
+  ui.responses['/tickets'] = {tickets: []}
+  await ui.click('重试')
+  assert.equal(ui.find('textarea').value, '内容保留')
+  assert.equal(ui.button('提交工单').disabled, false)
+})
 
 test('订单历史按游标加载更早记录，网络错误允许重试，展开旧单仍能刷新', async t => {
   const first = {...order, status: 'cancelled'}

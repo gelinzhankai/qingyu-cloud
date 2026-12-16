@@ -71,6 +71,8 @@ type billingTestSubscription struct {
 	ExpiresAt, SyncedAt int64
 	UsedBytes           *int64
 	CanAccess           bool
+	Disabled            bool
+	MeterExpiresAt      int64
 }
 
 func (c billingClient) subscription(t *testing.T, status string) billingTestSubscription {
