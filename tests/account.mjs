@@ -625,3 +625,41 @@ test('回复返回错误的工单编号时不展示其他内容，重新读取�
   assert.equal(ui.find('textarea').value, '需要补充')
   assert.equal(ui.posts('/tickets/owned/reply').length,1)
 })
+
+
+for (const delivered of [false, true]) {
+  test('新建工单网络中断后，翻页保留提交锁和刷新提示，核对' + (delivered ? '已收录的工单后去重' : '未收录的工单后可重试'), async t => {
+    const item = {id:'first',subject:'已有工单',status:'open',createdAt:now,updatedAt:now,
+      messages:[{by:'user',body:'此前的说明',createdAt:now}]}
+    const payload = {subject:'最新问题',body:'提交后连接中断'}
+    const created = {...item,id:'new',subject:payload.subject,messages:[{by:'user',body:payload.body,createdAt:now}]}
+    const ui = await open(t,'?view=support',{
+      '/tickets': {tickets:[item],nextCursor:'more'},
+      '/tickets?before=more': {tickets:[{...item,id:'old',subject:'更早的问题'}]},
+      'POST /tickets':error(0,'连接中断，请先刷新查看提交结果','network')
+    })
+    await ui.submit(payload)
+    assert.equal(ui.button('提交工单').disabled,true)
+    await ui.click('加载更早')
+    assert.equal(ui.all('.ticket-row').length,2)
+    assert.equal(ui.button('提交工单').disabled,true)
+    assert.match(ui.content('form [role=alert]'), /刷新.*核对/)
+    assert.equal(ui.find('textarea').value,payload.body)
+    ui.find('form').requestSubmit()
+    await tick()
+    assert.equal(ui.posts('/tickets').length,1)
+    ui.responses['/tickets'] = {tickets:delivered ? [created,item] : [item]}
+    await ui.click('刷新核对','form')
+    assert.equal(ui.button('提交工单').disabled,false)
+    assert.doesNotMatch(ui.content('form'), /刷新核对/)
+    assert.equal(ui.find('textarea').value,delivered ? '' : payload.body)
+    assert.equal(ui.find('input[name=subject]').value,delivered ? '' : payload.subject)
+    assert.equal(ui.posts('/tickets').length,1)
+    if (!delivered) {
+      ui.responses['POST /tickets'] = {ticket:created}
+      await ui.click('提交工单')
+      assert.match(ui.content('.messages'),/提交后连接中断/)
+      assert.equal(ui.posts('/tickets').length,2)
+    }
+  })
+}

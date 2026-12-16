@@ -73,6 +73,7 @@ export function mountAccount(root, transport) {
         const input = form.elements.namedItem(name)
         if (input) input.value = value
       }
+      showUnconfirmedTicket(form)
     }
     // Prevent an idle document from indefinitely showing an old observation or
     // an expired period. HTTP authorization is always checked again on access.
@@ -97,6 +98,16 @@ export function mountAccount(root, transport) {
     if (!form) return
     const key = form.dataset.form === 'reply' ? state.detail : ''
     state.drafts.set(key, Object.fromEntries(new win.FormData(form)))
+  }
+
+  // Loading earlier pages does not verify whether the latest write arrived.
+  // Rebuild the warning and the disabled state together, including on redraw.
+  function showUnconfirmedTicket(form) {
+    if (!form || !state.uncertain.has(state.detail)) return
+    form.querySelector('[type=submit]').disabled = true
+    const warning = form.querySelector('.feedback')
+    warning.textContent = '连接中断，请刷新最新工单并核对提交结果，避免重复发送。'
+    warning.insertAdjacentHTML('beforeend', action('refresh', '刷新核对', 'link', 'refresh-cw'))
   }
 
   // Ticket writes have no request id. If the response is lost, the user must
@@ -293,8 +304,9 @@ export function mountAccount(root, transport) {
     } finally {
       if (button.isConnected) {
         const stale = state.view === 'checkout' && button.dataset.action === 'apply' && find('.feedback [data-action=refresh]')
-        button.disabled = !!stale || (state.view === 'support' && source.matches('form') && state.uncertain.has(state.detail))
+        button.disabled = !!stale
         button.removeAttribute('aria-busy')
+        showUnconfirmedTicket(find('form[data-form=ticket], form[data-form=reply]'))
       }
       writing = false
     }
