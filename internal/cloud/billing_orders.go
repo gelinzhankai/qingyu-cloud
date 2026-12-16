@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -40,30 +41,65 @@ func (a *App) customerOrders(w http.ResponseWriter, r *http.Request, actor Actor
 	a.listOrders(w, r, actor.ID, false)
 }
 
-func (a *App) operatorOrders(w http.ResponseWriter, r *http.Request, _ Actor) {
-	a.listOrders(w, r, "", true)
+func (a *App) operatorOrders(w http.ResponseWriter, r *http.Request, actor Actor) {
+	a.listOrders(w, r, actor.ID, true)
 }
 
 func (a *App) listOrders(w http.ResponseWriter, r *http.Request, userID string, operator bool) {
+	const pageSize = 100
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(params["before"]) > 1 {
+		fail(w, 400, "invalid_cursor", "分页位置无效，请刷新订单列表")
+		return
+	}
 	query := billingOrderQuery
 	args := []any{}
-	if !operator {
-		query += " WHERE o.user_id=? "
+	var filters []string
+	scope := "billing-customer-orders\x00" + userID
+	if operator {
+		scope = "billing-operator-orders\x00" + userID
+	} else {
+		filters = append(filters, "o.user_id=?")
 		args = append(args, userID)
 	}
-	rows, err := a.db.QueryContext(r.Context(), query+"ORDER BY o.created_at DESC, o.rowid DESC", args...)
+	if cursor := params.Get("before"); cursor != "" {
+		lastID, err := unseal(a.key, cursor, scope)
+		if err != nil {
+			fail(w, 400, "invalid_cursor", "分页位置无效，请刷新订单列表")
+			return
+		}
+		// The immutable order ID anchors both sort keys. Inserts and status
+		// changes between requests cannot shift older orders onto another page.
+		filters = append(filters, `(o.created_at,o.rowid)<(SELECT created_at,rowid FROM billing_orders WHERE id=?)`)
+		args = append(args, lastID)
+	}
+	if len(filters) > 0 {
+		query += " WHERE " + strings.Join(filters, " AND ")
+	}
+	query += " ORDER BY o.created_at DESC, o.rowid DESC LIMIT ?"
+	rows, err := a.db.QueryContext(r.Context(), query, append(args, pageSize+1)...)
 	if err != nil {
 		internalError(w)
 		return
 	}
 	defer rows.Close()
-	orders := []any{}
+	orders := make([]any, 0, pageSize)
+	var lastID, cursor string
 	for rows.Next() {
+		if len(orders) == pageSize {
+			cursor, err = seal(a.key, lastID, scope)
+			if err != nil {
+				internalError(w)
+				return
+			}
+			break
+		}
 		o, err := scanBillingOrder(rows)
 		if err != nil {
 			internalError(w)
 			return
 		}
+		lastID = o.ID
 		if operator {
 			orders = append(orders, struct {
 				billingOrder
@@ -74,11 +110,11 @@ func (a *App) listOrders(w http.ResponseWriter, r *http.Request, userID string, 
 			orders = append(orders, o)
 		}
 	}
-	if rows.Err() != nil {
+	if rows.Close() != nil || rows.Err() != nil {
 		internalError(w)
 		return
 	}
-	send(w, 200, map[string]any{"orders": orders})
+	send(w, 200, map[string]any{"orders": orders, "nextCursor": cursor})
 }
 
 func (a *App) createOrder(w http.ResponseWriter, r *http.Request, actor Actor) {

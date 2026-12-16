@@ -260,7 +260,7 @@ func TestBillingAccessAndUsageIsolation(t *testing.T) {
 	if _, err := guest.app.db.Exec(`UPDATE billing_profiles SET sealed_links=(SELECT sealed_links FROM billing_profiles WHERE profile_id=?) WHERE profile_id=?`, billingAlias, billingAliasB); err != nil {
 		t.Fatal(err)
 	}
-	bob.call(t, "/access", "{}", 500, nil)
+	bob.subscription(t, "pending_sync")
 	const quota = int64(100) << 30
 	if err := cli.SyncUsage(billingAlias, start, quota-1, start+9); err != nil {
 		t.Fatal(err)

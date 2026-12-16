@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"time"
 )
@@ -34,9 +35,9 @@ type billingSubscription struct {
 	CanAccess bool            `json:"canAccess"`
 }
 
-// Subscription display and credential access share the same period and usage
-// decision. A missing reading is distinct from a verified reading of zero.
-func readBillingSubscription(tx *sql.Tx, userID string, now int64) (billingSubscription, error) {
+// A missing reading is distinct from a verified reading of zero. A valid usage
+// sample alone does not grant access until the credential is also verified.
+func readBillingPeriods(tx *sql.Tx, userID string, now int64) (billingSubscription, error) {
 	s := billingSubscription{Status: "none", Periods: []billingPeriod{}}
 	rows, err := tx.Query(`SELECT p.order_id,p.profile_id,p.start_at,p.end_at,
 		o.plan_id,o.plan_name,o.gb,o.price_fen,o.plan_version,u.used_bytes,u.observed_at
@@ -70,10 +71,7 @@ func readBillingSubscription(tx *sql.Tx, userID string, now int64) (billingSubsc
 		s.SyncedAt = at.Int64
 		if used.Int64 >= int64(p.Plan.GB)<<30 {
 			s.Status = "exhausted"
-			continue
 		}
-		s.Status = "active"
-		s.CanAccess = true
 	}
 	if err := rows.Err(); err != nil {
 		return s, err
@@ -95,9 +93,38 @@ func readBillingSubscription(tx *sql.Tx, userID string, now int64) (billingSubsc
 	return s, nil
 }
 
+// Check the credential against the serving process's configured host, which
+// may have changed since delivery. Keep the links out of the status payload.
+func (a *App) billingAccess(tx *sql.Tx, userID string, now int64) (billingSubscription, billingLinks, error) {
+	s, err := readBillingPeriods(tx, userID, now)
+	if err != nil || s.Current == nil || s.UsedBytes == nil || s.Status == "exhausted" || a.deliveryHost == "" {
+		return s, billingLinks{}, err
+	}
+	var encrypted string
+	err = tx.QueryRow(`SELECT sealed_links FROM billing_profiles WHERE profile_id=? AND user_id=?`,
+		s.Current.profileID, userID).Scan(&encrypted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, billingLinks{}, nil
+	}
+	if err != nil {
+		return s, billingLinks{}, err
+	}
+	links, err := a.openBillingLinks(encrypted, userID, s.Current.profileID)
+	if errors.Is(err, errBillingProfile) {
+		return s, billingLinks{}, nil
+	}
+	if err != nil {
+		return s, billingLinks{}, err
+	}
+	s.Status = "active"
+	s.CanAccess = true
+	return s, links, nil
+}
+
 func (a *App) getSubscription(w http.ResponseWriter, r *http.Request, actor Actor) {
 	a.billingTransaction(w, r, func(tx *sql.Tx, now int64) (any, error) {
-		return readBillingSubscription(tx, actor.ID, now)
+		s, _, err := a.billingAccess(tx, actor.ID, now)
+		return s, err
 	})
 }
 
@@ -106,21 +133,12 @@ func (a *App) getAccess(w http.ResponseWriter, r *http.Request, actor Actor) {
 		return
 	}
 	a.billingTransaction(w, r, func(tx *sql.Tx, now int64) (any, error) {
-		s, err := readBillingSubscription(tx, actor.ID, now)
+		s, links, err := a.billingAccess(tx, actor.ID, now)
 		if err != nil {
 			return nil, err
 		}
 		if !s.CanAccess {
 			return nil, billingError{403, "access_unavailable", "当前订阅尚不可用，请查看订阅状态"}
-		}
-		var encrypted string
-		err = tx.QueryRow(`SELECT sealed_links FROM billing_profiles WHERE profile_id=? AND user_id=?`, s.Current.profileID, actor.ID).Scan(&encrypted)
-		if err != nil {
-			return nil, err
-		}
-		links, err := a.openBillingLinks(encrypted, actor.ID, s.Current.profileID)
-		if err != nil {
-			return nil, err
 		}
 		return links, audit(tx, now, actor.ID, "subscription.access", s.Current.OrderID)
 	})

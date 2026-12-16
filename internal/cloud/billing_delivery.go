@@ -118,6 +118,54 @@ func (a *App) bindBillingProfile(tx *sql.Tx, userID, profileID string, links bil
 	return nil
 }
 
+// DeliveryPreview contains only the fields needed for the restricted operator
+// command. New activations have no existing profile to reuse.
+type DeliveryPreview struct {
+	OrderID      string `json:"orderId"`
+	StartAt      int64  `json:"startAt"`
+	EndAt        int64  `json:"endAt"`
+	GB           int    `json:"gb"`
+	ReuseProfile bool   `json:"reuseProfile"`
+	ProfileID    string `json:"profileId,omitempty"`
+}
+
+type billingDelivery struct {
+	DeliveryPreview
+	userID, note string
+	anchor       int64
+}
+
+// Both the read-only preview and the committing transaction use one snapshot
+// of the agreed order and the last paid period, including already queued ones.
+func billingDeliveryFor(q interface{ QueryRow(string, ...any) *sql.Row }, orderID string, now int64) (billingDelivery, error) {
+	var d billingDelivery
+	var status string
+	err := q.QueryRow(`SELECT o.id,o.user_id,o.note,o.status,o.gb,
+		COALESCE(p.profile_id,''),COALESCE(p.anchor_at,?),COALESCE(p.end_at,?)
+		FROM billing_orders o LEFT JOIN billing_periods p ON p.user_id=o.user_id AND p.end_at>?
+		WHERE o.id=? ORDER BY p.end_at DESC LIMIT 1`, now, now, now, orderID).
+		Scan(&d.OrderID, &d.userID, &d.note, &status, &d.GB, &d.ProfileID, &d.anchor, &d.StartAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return billingDelivery{}, billingOrderMissing
+	}
+	if err != nil {
+		return billingDelivery{}, err
+	}
+	if status != "approved" {
+		return billingDelivery{}, billingOrderChanged
+	}
+	d.ReuseProfile = d.ProfileID != ""
+	d.EndAt = billingMonthEnd(d.anchor, d.StartAt)
+	return d, nil
+}
+
+// DeliveryPreview does not reserve a period or activate a profile. In
+// particular, a first term is anchored at the time of actual delivery.
+func (a *App) DeliveryPreview(orderID string) (DeliveryPreview, error) {
+	d, err := billingDeliveryFor(a.db, orderID, a.now().Unix())
+	return d.DeliveryPreview, err
+}
+
 // Deliver accepts verified facts from the restricted operator command only.
 // It never contacts a remote service or edits an existing profile.
 func (a *App) Deliver(orderID, profileID, primary, clash string, gb int, expiresAt int64) error {
@@ -131,47 +179,31 @@ func (a *App) Deliver(orderID, profileID, primary, clash string, gb int, expires
 	}
 	defer tx.Rollback()
 	now := a.now().Unix()
-	o, err := scanBillingOrder(tx.QueryRow(billingOrderQuery+"WHERE o.id=?", orderID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return billingOrderMissing
-	}
+	d, err := billingDeliveryFor(tx, orderID, now)
 	if err != nil {
 		return err
 	}
-	if o.Status != "approved" {
-		return billingOrderChanged
-	}
-	if o.Plan.GB != gb {
+	if d.GB != gb {
 		return errors.New("核验额度与申请不符")
 	}
-	var lastProfile string
-	var anchor, start int64
-	err = tx.QueryRow(`SELECT profile_id,anchor_at,end_at FROM billing_periods
-		WHERE user_id=? AND end_at>? ORDER BY end_at DESC LIMIT 1`, o.userID, now).Scan(&lastProfile, &anchor, &start)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		anchor, start = now, now
-	case err != nil:
-		return err
-	case lastProfile != profileID:
+	if d.ReuseProfile && d.ProfileID != profileID {
 		return errBillingProfile
 	}
-	end := billingMonthEnd(anchor, start)
-	if expiresAt < end-300 || expiresAt > end+300 {
+	if expiresAt < d.EndAt-300 || expiresAt > d.EndAt+300 {
 		return errors.New("核验到期时间与应交付账期不符")
 	}
-	if err := a.bindBillingProfile(tx, o.userID, profileID, links); err != nil {
+	if err := a.bindBillingProfile(tx, d.userID, profileID, links); err != nil {
 		return err
 	}
 	err = billingWriteOne(tx, `INSERT INTO billing_periods(order_id,user_id,profile_id,anchor_at,start_at,end_at)
-		VALUES(?,?,?,?,?,?)`, o.ID, o.userID, profileID, anchor, start, end)
+		VALUES(?,?,?,?,?,?)`, d.OrderID, d.userID, profileID, d.anchor, d.StartAt, d.EndAt)
 	if err != nil {
 		return err
 	}
-	if err := transitionBillingOrder(tx, o.ID, "approved", "delivered", o.Note, now); err != nil {
+	if err := transitionBillingOrder(tx, d.OrderID, "approved", "delivered", d.note, now); err != nil {
 		return err
 	}
-	if err := audit(tx, now, "cli", "order.deliver", o.ID); err != nil {
+	if err := audit(tx, now, "cli", "order.deliver", d.OrderID); err != nil {
 		return err
 	}
 	return tx.Commit()
