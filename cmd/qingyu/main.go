@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,7 +66,7 @@ func initialize(dir, path, keyFile string) error {
 }
 
 func command(args []string, in io.Reader, out io.Writer) error {
-	usage := errors.New("expected init, serve, check, backup FILE, admin, preview, deliver, period, usage or observations")
+	usage := errors.New("expected init, serve, check, backup FILE, admin, preview, deliver, deliver-managed, disable-managed, period, usage or observations")
 	if len(args) == 0 || len(args) != 1 && !(len(args) == 2 && args[0] == "backup") {
 		return usage
 	}
@@ -105,8 +106,11 @@ func command(args []string, in io.Reader, out io.Writer) error {
 		if e != nil {
 			return e
 		}
+		if len(raw) > 65536 {
+			return usage
+		}
 		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || len(raw) > 65536 || raw[0] != '{' {
+		if len(raw) == 0 || raw[0] != '{' {
 			return usage
 		}
 		d := json.NewDecoder(bytes.NewReader(raw))
@@ -152,6 +156,34 @@ func command(args []string, in io.Reader, out io.Writer) error {
 			return usage
 		}
 		err = a.Deliver(p.OrderID, p.ProfileID, p.URL, p.ClashURL, p.GB, p.ExpiresAt)
+	case "deliver-managed":
+		var p struct {
+			OrderID, ProfileID, RawBase64, ClashBase64 string
+			GB                                         int
+			ExpiresAt                                  int64
+		}
+		if read(&p) != nil {
+			return usage
+		}
+		decode := func(s string) ([]byte, bool) {
+			value, err := base64.StdEncoding.Strict().DecodeString(s)
+			return value, err == nil && base64.StdEncoding.EncodeToString(value) == s
+		}
+		raw, ok := decode(p.RawBase64)
+		if !ok {
+			return usage
+		}
+		clash, ok := decode(p.ClashBase64)
+		if !ok {
+			return usage
+		}
+		err = a.DeliverManaged(p.OrderID, p.ProfileID, p.GB, p.ExpiresAt, raw, clash)
+	case "disable-managed":
+		var p struct{ ProfileID string }
+		if read(&p) != nil {
+			return usage
+		}
+		err = a.DisableManaged(p.ProfileID)
 	case "period":
 		var p struct{ ProfileID string }
 		if read(&p) != nil {

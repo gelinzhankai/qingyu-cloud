@@ -105,17 +105,21 @@ func (a *App) bindBillingProfile(tx *sql.Tx, userID, profileID string, links bil
 			continue
 		}
 		prior = fingerprint
-		var assigned string
-		err = tx.QueryRow(`INSERT INTO billing_link_owners(fingerprint,profile_id) VALUES(?,?)
-			ON CONFLICT(fingerprint) DO NOTHING RETURNING profile_id`, fingerprint, profileID).Scan(&assigned)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errBillingProfile
-		}
-		if err != nil {
+		if err := claimBillingFingerprint(tx, profileID, fingerprint); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func claimBillingFingerprint(tx *sql.Tx, profileID string, fingerprint []byte) error {
+	var assigned string
+	err := tx.QueryRow(`INSERT INTO billing_link_owners(fingerprint,profile_id) VALUES(?,?)
+		ON CONFLICT(fingerprint) DO NOTHING RETURNING profile_id`, fingerprint, profileID).Scan(&assigned)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errBillingProfile
+	}
+	return err
 }
 
 // DeliveryPreview contains only the fields needed for the restricted operator
@@ -137,12 +141,14 @@ type billingDelivery struct {
 
 // Both the read-only preview and the committing transaction use one snapshot
 // of the agreed order and the last paid period, including already queued ones.
-func billingDeliveryFor(q interface{ QueryRow(string, ...any) *sql.Row }, orderID string, now int64) (billingDelivery, error) {
+func billingDeliveryFor(q storeReader, orderID string, now int64) (billingDelivery, error) {
 	var d billingDelivery
 	var status string
 	err := q.QueryRow(`SELECT o.id,o.user_id,o.note,o.status,o.gb,
-		COALESCE(p.profile_id,''),COALESCE(p.anchor_at,?),COALESCE(p.end_at,?)
+		CASE WHEN m.profile_id IS NULL THEN COALESCE(p.profile_id,'') ELSE '' END,
+		COALESCE(p.anchor_at,?),COALESCE(p.end_at,?)
 		FROM billing_orders o LEFT JOIN billing_periods p ON p.user_id=o.user_id AND p.end_at>?
+		LEFT JOIN billing_managed_profiles m ON m.order_id=p.order_id
 		WHERE o.id=? ORDER BY p.end_at DESC LIMIT 1`, now, now, now, orderID).
 		Scan(&d.OrderID, &d.userID, &d.note, &status, &d.GB, &d.ProfileID, &d.anchor, &d.StartAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -173,6 +179,12 @@ func (a *App) Deliver(orderID, profileID, primary, clash string, gb int, expires
 	if !billingProfileID.MatchString(profileID) || !a.validBillingLinks(links) {
 		return errBillingProfile
 	}
+	return a.commitDelivery(orderID, profileID, gb, expiresAt, links, nil)
+}
+
+// Both delivery modes acquire the same lock and commit the exact same calendar,
+// status and audit changes. A customer cannot mix independent and reused quotas.
+func (a *App) commitDelivery(orderID, profileID string, gb int, expiresAt int64, links billingLinks, managed *managedPayload) error {
 	tx, err := a.db.Begin()
 	if err != nil {
 		return err
@@ -192,13 +204,33 @@ func (a *App) Deliver(orderID, profileID, primary, clash string, gb int, expires
 	if expiresAt < d.EndAt-300 || expiresAt > d.EndAt+300 {
 		return errors.New("核验到期时间与应交付账期不符")
 	}
-	if err := a.bindBillingProfile(tx, d.userID, profileID, links); err != nil {
+	var mixed bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM billing_periods p
+		LEFT JOIN billing_managed_profiles m ON m.order_id=p.order_id
+		WHERE p.user_id=? AND (m.profile_id IS NOT NULL)<>?)`, d.userID, managed != nil).Scan(&mixed)
+	if err != nil {
+		return err
+	}
+	if mixed {
+		return errBillingProfile
+	}
+	if managed != nil {
+		err = a.bindManagedProfile(tx, d, profileID, *managed)
+	} else {
+		err = a.bindBillingProfile(tx, d.userID, profileID, links)
+	}
+	if err != nil {
 		return err
 	}
 	err = billingWriteOne(tx, `INSERT INTO billing_periods(order_id,user_id,profile_id,anchor_at,start_at,end_at)
 		VALUES(?,?,?,?,?,?)`, d.OrderID, d.userID, profileID, d.anchor, d.StartAt, d.EndAt)
 	if err != nil {
 		return err
+	}
+	if managed != nil {
+		if err := billingWriteOne(tx, `INSERT INTO billing_managed_profiles(profile_id,order_id) VALUES(?,?)`, profileID, orderID); err != nil {
+			return err
+		}
 	}
 	if err := transitionBillingOrder(tx, d.OrderID, "approved", "delivered", d.note, now); err != nil {
 		return err
@@ -243,12 +275,22 @@ func (a *App) SyncUsage(profileID string, startAt, usedBytes, observedAt int64) 
 		return errBillingUsage
 	}
 	var orderID string
-	err = tx.QueryRow(`SELECT order_id FROM billing_periods WHERE profile_id=? AND start_at=? AND end_at>?`, profileID, startAt, now).Scan(&orderID)
+	var managed, disabled bool
+	var previous sql.NullInt64
+	var gb int64
+	err = tx.QueryRow(`SELECT p.order_id,m.profile_id IS NOT NULL,m.disabled_at IS NOT NULL,u.used_bytes,o.gb
+		FROM billing_periods p JOIN billing_orders o ON o.id=p.order_id
+		LEFT JOIN billing_managed_profiles m ON m.order_id=p.order_id
+		LEFT JOIN billing_usage u ON u.order_id=p.order_id
+		WHERE p.profile_id=? AND p.start_at=? AND p.end_at>?`, profileID, startAt, now).Scan(&orderID, &managed, &disabled, &previous, &gb)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errBillingUsage
 	}
 	if err != nil {
 		return err
+	}
+	if disabled {
+		return errBillingUsage
 	}
 	res, err := tx.Exec(`INSERT INTO billing_usage(order_id,used_bytes,observed_at) VALUES(?,?,?)
 		ON CONFLICT(order_id) DO UPDATE SET used_bytes=excluded.used_bytes,observed_at=excluded.observed_at
@@ -264,8 +306,11 @@ func (a *App) SyncUsage(profileID string, startAt, usedBytes, observedAt int64) 
 	if n != 1 {
 		return errBillingUsage
 	}
-	if err := audit(tx, now, "cli", "usage.sync", orderID); err != nil {
-		return err
+	quota := gb << 30
+	if !managed || !previous.Valid || (previous.Int64 < quota && usedBytes >= quota) {
+		if err := audit(tx, now, "cli", "usage.sync", orderID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
