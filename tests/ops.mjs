@@ -1,0 +1,405 @@
+import { strict as assert } from 'node:assert'
+import { existsSync, readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { setImmediate as settle } from 'node:timers/promises'
+import { JSDOM } from 'jsdom'
+
+const admin = { id: 'admin-1', email: 'operator@example.org', role: 'admin' }
+const member = { id: 'user-1', email: 'member@example.org', role: 'user' }
+const plan = { id: 'plus', name: '畅享', gb: 200, priceFen: 4900, version: 3, active: true }
+const order = {
+  id: 'order-1', userId: member.id, email: member.email, kind: 'change', status: 'pending',
+  createdAt: 1735660800, updatedAt: 1735660800, plan, note: ''
+}
+const failure = (status, message) => Object.assign(new Error(message), { status })
+
+// Exercise the real DOM and injected API boundary. The only substitute is the remote server.
+async function open(t, routes = {}) {
+  const entry = new URL('../web/ops/index.html', import.meta.url)
+  const dom = new JSDOM(existsSync(entry) ? readFileSync(entry, 'utf8') : '', { url: 'https://example.org/ops/' })
+  const doc = dom.window.document
+  t.after(() => dom.window.close())
+  const root = doc.querySelector('#ops')
+  assert.ok(root && doc.querySelector('script[type=module][src]'), '运营端应加载独立模块')
+  const { mountOps } = await import('../web/ops/ops.js')
+  const calls = []
+  const server = { '/session': { user: admin }, '/admin/orders': { orders: [] }, ...routes }
+  await mountOps(root, async (path, body) => {
+    calls.push([path, structuredClone(body)])
+    const answer = server[path]
+    if (!answer) throw new Error('未预期请求 ' + path)
+    if (answer instanceof Error) throw answer
+    return structuredClone(typeof answer === 'function' ? await answer(body) : answer)
+  })
+  const find = selector => {
+    const node = root.querySelector(selector)
+    assert.ok(node, '未找到 ' + selector + '，页面为 ' + root.textContent.trim().slice(0, 350))
+    return node
+  }
+  const click = async selector => { find(selector).click(); await settle() }
+  const input = (name, value) => {
+    const field = find('[name="' + name + '"]')
+    field.value = value
+    field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    field.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  }
+  return {
+    root, calls, server, find, click, input, doc,
+    action: name => click('[data-act="' + name + '"]'),
+    visit: view => click('[data-view="' + view + '"]'),
+    text: () => root.textContent.replace(/\s+/g, ' ').trim(),
+    writes: () => calls.filter(([, body]) => body !== undefined)
+  }
+}
+
+test('运营 · 普通账号不能读取后台数据，可退出后重新登录', async t => {
+  const ui = await open(t, { '/session': { user: member }, '/logout': { ok: true } })
+  assert.match(ui.text(), /无运营权限/)
+  assert.equal(ui.root.querySelector('nav'), null)
+  assert.deepEqual(ui.calls, [['/session', undefined]])
+  await ui.action('logout')
+  assert.equal(ui.find('[name=password]').type, 'password')
+  assert.deepEqual(ui.writes(), [['/logout', {}]])
+})
+
+test('运营 · 密码和动态码一起提交，登录失败不保留密码或验证码', async t => {
+  const ui = await open(t, { '/session': { user: null }, '/login': failure(401, '登录信息有误') })
+  assert.equal(ui.find('[name=otp]').autocomplete, 'one-time-code')
+  ui.input('email', admin.email)
+  ui.input('password', 'sample-pass!')
+  ui.input('otp', '12345')
+  await ui.click('[type=submit]')
+  assert.equal(ui.writes().length, 0)
+  ui.input('otp', '012345')
+  await ui.click('[type=submit]')
+  assert.match(ui.text(), /登录信息有误/)
+  assert.equal(ui.find('[name=password]').value, '')
+  assert.equal(ui.find('[name=otp]').value, '')
+  assert.equal(ui.find('[name=email]').value, admin.email)
+  ui.server['/login'] = { user: admin }
+  ui.input('password', 'different-pass!')
+  ui.input('otp', '012346')
+  await ui.click('[type=submit]')
+  assert.deepEqual(ui.writes().at(-1), ['/login', { email: admin.email, password: 'different-pass!', otp: '012346' }])
+  assert.equal(ui.find('h1').textContent, '申请审核')
+  assert.match(ui.text(), /暂无申请/)
+  assert.equal(ui.doc.defaultView.localStorage.length + ui.doc.defaultView.sessionStorage.length, 0)
+})
+
+test('运营 · 无法检查会话时提供重试，不显示推测的空列表', async t => {
+  const ui = await open(t, { '/session': failure(503, '暂时不可用') })
+  assert.match(ui.text(), /暂时不可用/)
+  assert.doesNotMatch(ui.text(), /暂无申请/)
+  ui.server['/session'] = { user: admin }
+  await ui.action('retry')
+  assert.match(ui.text(), /暂无申请/)
+})
+
+test('运营 · 手机抽屉可用 Esc 关闭并恢复焦点，桌面侧栏可收起', async t => {
+  const ui = await open(t)
+  await ui.action('menu')
+  assert.equal(ui.find('[data-act=menu]').getAttribute('aria-expanded'), 'true')
+  assert.ok(ui.find('aside').contains(ui.doc.activeElement))
+  ui.doc.dispatchEvent(new ui.doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  assert.equal(ui.doc.activeElement, ui.find('[data-act=menu]'))
+  assert.equal(ui.find('[data-act=menu]').getAttribute('aria-expanded'), 'false')
+  await ui.action('compact')
+  assert.equal(ui.find('[data-act=compact]').getAttribute('aria-expanded'), 'false')
+})
+
+test('运营 · 审核前展示申请快照，需二次确认，审核通过只进入待交付', async t => {
+  const ui = await open(t, {
+    '/admin/orders': { orders: [order] },
+    '/admin/orders/order-1/review': { order: { ...order, status: 'approved', note: '审核完成' } }
+  })
+  await ui.action('expand')
+  assert.match(ui.text(), /换档/)
+  assert.match(ui.text(), /200 GB/)
+  assert.match(ui.text(), /¥49/)
+  ui.input('note', ' 审核完成 ')
+  await ui.action('approve')
+  assert.match(ui.text(), /确认通过/)
+  assert.equal(ui.writes().length, 0)
+  await ui.action('back')
+  assert.equal(ui.find('[name=note]').value.trim(), '审核完成')
+  await ui.action('approve')
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes(), [['/admin/orders/order-1/review', { decision: 'approve', note: '审核完成' }]])
+  assert.match(ui.text(), /待交付/)
+  assert.match(ui.text(), /运维/)
+  assert.equal(ui.root.querySelector('[data-act=approve], [name=url], [name=clashUrl]'), null)
+})
+
+test('运营 · 单档调价和下架显示旧值与新值，确认前不写入，回退使用新版本', async t => {
+  const ui = await open(t, {
+    '/admin/plans': { plans: [plan] },
+    '/admin/plans/plus': body => ({ plan: { ...plan, ...body, version: body.version + 1 } })
+  })
+  await ui.visit('plans')
+  await ui.action('edit')
+  ui.input('price', '51.035')
+  await ui.click('[type=submit]')
+  assert.match(ui.text(), /两位小数/)
+  ui.input('price', '５１．０３')
+  ui.input('gb', '250')
+  await ui.click('[name=active]')
+  await ui.click('[type=submit]')
+  const changes = ui.find('[data-changes]').textContent
+  assert.match(changes, /¥49.*¥51\.03/s)
+  assert.match(changes, /200 GB.*250 GB/s)
+  assert.match(changes, /在售.*下架/s)
+  assert.equal(ui.writes().length, 0)
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes(), [['/admin/plans/plus', { name: '畅享', gb: 250, priceFen: 5103, active: false, version: 3 }]])
+  await ui.action('undo')
+  assert.match(ui.find('[data-changes]').textContent, /¥51\.03.*¥49/s)
+  assert.equal(ui.writes().length, 1)
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes().at(-1), ['/admin/plans/plus', { name: '畅享', gb: 200, priceFen: 4900, active: true, version: 4 }])
+})
+
+test('运营 · 套餐冲突清除旧预览，重新加载服务端价格', async t => {
+  const ui = await open(t, {
+    '/admin/plans': { plans: [plan] },
+    '/admin/plans/plus': failure(409, '套餐已被其他人更新')
+  })
+  await ui.visit('plans')
+  await ui.action('edit')
+  ui.input('price', '53.20')
+  await ui.click('[type=submit]')
+  await ui.action('confirm')
+  assert.equal(ui.root.querySelector('[data-act=confirm]'), null)
+  assert.match(ui.text(), /套餐已被其他人更新/)
+  ui.server['/admin/plans'] = { plans: [{ ...plan, priceFen: 5888, version: 5 }] }
+  await ui.click('#panel [data-act=retry]')
+  assert.match(ui.text(), /¥58\.88/)
+  assert.equal(ui.root.querySelector('[data-act=undo]'), null)
+  assert.equal(ui.writes().length, 1)
+})
+
+test('运营 · 退回提交中阻止双击，会话过期后移除私密数据', async t => {
+  const flight = Promise.withResolvers()
+  const ui = await open(t, {
+    '/admin/orders': { orders: [order] },
+    '/admin/orders/order-1/review': () => flight.promise
+  })
+  await ui.action('expand')
+  ui.input('note', '请核对订阅档位')
+  await ui.action('reject')
+  await ui.action('confirm')
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes(), [['/admin/orders/order-1/review', { decision: 'reject', note: '请核对订阅档位' }]])
+  flight.reject(failure(401, '凭据失效'))
+  await settle()
+  assert.doesNotMatch(ui.text(), /member@example.org|请核对订阅档位/)
+  assert.match(ui.text(), /重新登录/)
+  assert.ok(ui.find('[name=otp]'))
+})
+
+test('运营 · 服务端拒绝访问后不保留运营界面', async t => {
+  const ui = await open(t, { '/admin/orders': failure(403, '权限不足') })
+  assert.match(ui.text(), /无运营权限/)
+  assert.equal(ui.root.querySelector('aside'), null)
+})
+
+test('运营 · 套餐请求晚于退出返回，不能恢复运营界面', async t => {
+  const flight = Promise.withResolvers()
+  const ui = await open(t, { '/admin/plans': () => flight.promise, '/logout': { ok: true } })
+  await ui.visit('plans')
+  await ui.action('logout')
+  flight.resolve({ plans: [plan] })
+  await settle()
+  assert.equal(ui.root.querySelector('aside'), null)
+  assert.doesNotMatch(ui.text(), /畅享/)
+  assert.ok(ui.find('[name=otp]'))
+})
+
+test('运营 · 无法确认审核结果时先重新读取，不重复发送旧申请', async t => {
+  const ui = await open(t, {
+    '/admin/orders': { orders: [order] },
+    '/admin/orders/order-1/review': failure(0, '连接中断，请先刷新查看提交结果')
+  })
+  await ui.action('expand')
+  await ui.action('approve')
+  await ui.action('confirm')
+  assert.match(ui.text(), /连接中断/)
+  assert.equal(ui.root.querySelector('[data-act=confirm]'), null)
+  ui.server['/admin/orders'] = { orders: [{ ...order, status: 'approved' }] }
+  await ui.click('#panel [data-act=retry]')
+  assert.match(ui.text(), /待交付/)
+  assert.equal(ui.writes().length, 1)
+})
+
+const ticket = {
+  id: 'ticket-1', email: member.email, subject: '如何连接？', status: 'open',
+  createdAt: 1735660800, updatedAt: 1735660800,
+  messages: [{ body: '<img src=x> 连接失败', by: 'user', createdAt: 1735660800 }]
+}
+
+test('运营 · 工单按文本显示，回复失败保留草稿，确认关闭后只读', async t => {
+  const answered = {
+    ...ticket, status: 'answered', updatedAt: 1735660801,
+    messages: [...ticket.messages, { body: '请描述错误提示', by: 'admin', createdAt: 1735660801 }]
+  }
+  const ui = await open(t, {
+    '/admin/tickets': { tickets: [ticket] },
+    '/admin/tickets/ticket-1/reply': failure(429, '请稍后再试'),
+    '/admin/tickets/ticket-1/close': { ticket: { ...answered, status: 'closed' } }
+  })
+  await ui.visit('tickets')
+  await ui.action('expand')
+  assert.match(ui.text(), /<img src=x> 连接失败/)
+  assert.equal(ui.root.querySelector('img[src=x]'), null)
+  ui.input('body', '好')
+  await ui.click('[type=submit]')
+  assert.equal(ui.writes().length, 0)
+  ui.input('body', '请描述错误提示')
+  await ui.click('[type=submit]')
+  assert.match(ui.text(), /请稍后再试/)
+  assert.equal(ui.find('[name=body]').value, '请描述错误提示')
+  ui.server['/admin/tickets/ticket-1/reply'] = { ticket: answered }
+  await ui.click('[type=submit]')
+  assert.deepEqual(ui.writes().at(-1), ['/admin/tickets/ticket-1/reply', { body: '请描述错误提示' }])
+  assert.match(ui.find('article').textContent, /已回复/)
+  assert.match(ui.text(), /请描述错误提示/)
+  await ui.action('close')
+  assert.equal(ui.writes().length, 2)
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes().at(-1), ['/admin/tickets/ticket-1/close', {}])
+  assert.match(ui.find('article').textContent, /已关闭/)
+  assert.equal(ui.root.querySelector('[name=body], [data-act=close]'), null)
+})
+
+const info = {
+  version: 9, notice: '',
+  lines: [
+    { id: 'direct', name: '直连线路', status: 'unknown', detail: '', checkedAt: 0 },
+    { id: 'alternate', name: '备用线路', status: 'ok', detail: '网页测试通过', checkedAt: 1735660800 }
+  ],
+  apps: [
+    { id: 'chatgpt', name: 'ChatGPT', status: 'routed', detail: '仅核验分流', checkedAt: 1735660800 },
+    { id: 'claude', name: 'Claude', status: 'unknown', detail: '', checkedAt: 0 }
+  ]
+}
+
+test('运营 · 状态需说明核验范围，公告与状态确认后按版本发布，保留未更改记录的时间', async t => {
+  const ui = await open(t, { '/admin/info': () => info })
+  await ui.visit('info')
+  assert.match(ui.text(), /已过期/)
+  ui.input('notice', '维护 <a href="/hidden">通知</a>')
+  ui.input('lines-0-status', 'maintenance')
+  await ui.click('[type=submit]')
+  assert.match(ui.text(), /直连线路.*说明/)
+  assert.equal(ui.writes().length, 0)
+  ui.input('lines-0-detail', '今晚 22 时维护')
+  await ui.click('[name=apps-0-recheck]')
+  await ui.click('[type=submit]')
+  assert.match(ui.find('[data-changes]').textContent, /今晚 22 时维护/)
+  assert.match(ui.find('[data-changes]').textContent, /ChatGPT.*复测/s)
+  assert.equal(ui.root.querySelector('a[href="/hidden"]'), null)
+  assert.equal(ui.writes().length, 0)
+  await ui.action('back')
+  assert.equal(ui.find('[name=lines-0-detail]').value, '今晚 22 时维护')
+  assert.equal(ui.find('[name=apps-0-recheck]').checked, true)
+  await ui.click('[type=submit]')
+  ui.server['/admin/info'] = body => ({ ...body, version: 10,
+    apps: [{ ...body.apps[0], checkedAt: Math.floor(Date.now() / 1000) }, info.apps[1]] })
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes(), [['/admin/info', {
+    version: 9, notice: '维护 <a href="/hidden">通知</a>',
+    lines: [{ ...info.lines[0], status: 'maintenance', detail: '今晚 22 时维护' }, info.lines[1]],
+    apps: [{ ...info.apps[0], checkedAt: -1 }, info.apps[1]]
+  }]])
+  assert.match(ui.text(), /已发布/)
+  assert.equal(ui.find('[name=apps-0-recheck]').checked, false)
+})
+
+test('运营 · 审计动作可读，未知动作转义并保留，时间按北京显示', async t => {
+  const ui = await open(t, { '/admin/audit': { events: [
+    { at: 1735660800, actor: admin.id, action: 'plan.update', target: 'plus' },
+    { at: 1735660800, actor: 'cli', action: '<img src=x>', target: '<input name="injected">' }
+  ] } })
+  await ui.visit('audit')
+  assert.match(ui.text(), /调整套餐/)
+  assert.match(ui.text(), /2025-01-01 00:00/)
+  assert.match(ui.text(), /<img src=x>/)
+  assert.equal(ui.root.querySelector('img[src=x], [name=injected]'), null)
+  assert.equal(ui.writes().length, 0)
+})
+
+test('运营 · 队列可按申请状态筛选并按订单号搜索，重置后恢复记录', async t => {
+  const ui = await open(t, { '/admin/orders': { orders: [order, { ...order, id: 'abc2', status: 'delivered' }] } })
+  const visible = () => ui.root.querySelectorAll('article:not([hidden])')
+  assert.equal(visible().length, 2)
+  ui.input('filter', 'pending')
+  assert.equal(visible().length, 1)
+  assert.match(visible()[0].textContent, /待审核/)
+  ui.input('search', 'ABC2')
+  assert.equal(visible().length, 0)
+  assert.match(ui.text(), /没有匹配/)
+  await ui.action('clear')
+  assert.equal(visible().length, 2)
+  ui.input('search', 'abc2')
+  assert.match(visible()[0].textContent, /已交付/)
+})
+
+test('运营 · 从其他标签页返回时重新检查身份，账号已切换则清除私密内容', async t => {
+  const ui = await open(t, { '/admin/orders': { orders: [order] } })
+  await ui.action('expand')
+  assert.match(ui.text(), /member@example.org/)
+  ui.server['/session'] = { user: member }
+  Object.defineProperty(ui.doc, 'visibilityState', { value: 'visible' })
+  ui.doc.dispatchEvent(new ui.doc.defaultView.Event('visibilitychange'))
+  await settle()
+  assert.match(ui.text(), /无运营权限/)
+  assert.doesNotMatch(ui.text(), /member@example.org/)
+  assert.equal(ui.root.querySelector('[name=note]'), null)
+})
+
+test('运营 · 已达服务端消息上限的工单只允许关闭，不再出现回复操作', async t => {
+  const ui = await open(t, { '/admin/tickets': { tickets: [{
+    ...ticket, messages: Array.from({ length: 60 }, (_, i) => ({ by: i % 2 ? 'admin' : 'user', createdAt: 1735660800 + i, body: '消息 ' + i }))
+  }] } })
+  await ui.visit('tickets')
+  await ui.action('expand')
+  assert.equal(ui.root.querySelector('[name=body]'), null)
+  assert.match(ui.text(), /回复上限/)
+  await ui.action('close')
+  await ui.action('back')
+  assert.ok(ui.find('[data-act=close]'))
+  assert.equal(ui.writes().length, 0)
+})
+
+test('运营 · 人工交付仅复制待交付订单号，不包含用户资料，也不修改订单', async t => {
+  const ui = await open(t, { '/admin/orders': { orders: [{ ...order, status: 'approved' }] } })
+  let copied
+  const clipboard = { writeText: async value => { copied = value } }
+  Object.defineProperty(ui.doc.defaultView.navigator, 'clipboard', { value: clipboard })
+  await ui.action('expand')
+  await ui.action('copy-order')
+  assert.equal(copied, 'order-1')
+  assert.match(ui.text(), /已复制订单号/)
+  clipboard.writeText = async () => { throw Error('unavailable') }
+  await ui.action('copy-order')
+  assert.match(ui.text(), /手动复制/)
+  assert.equal(ui.writes().length, 0)
+})
+
+test('运营 · 工单草稿仅在当前会话按工单保留，刷新列表不丢失，提交已被服务端记录则清除', async t => {
+  const ui = await open(t, { '/admin/tickets': { tickets: [ticket, { ...ticket, id: 'ticket-2' }] } })
+  await ui.visit('tickets')
+  await ui.action('expand')
+  ui.input('body', '请提供客户端的版本号')
+  await ui.click('[data-index="1"]')
+  assert.equal(ui.find('[name=body]').value, '')
+  await ui.click('header [data-act=retry]')
+  await ui.action('expand')
+  assert.equal(ui.find('[name=body]').value, '请提供客户端的版本号')
+  ui.server['/admin/tickets'] = { tickets: [{ ...ticket, status: 'answered', updatedAt: 1735660810,
+    messages: [...ticket.messages, { by: 'admin', body: '请提供客户端的版本号', createdAt: 1735660810 }] }] }
+  await ui.click('header [data-act=retry]')
+  await ui.action('expand')
+  assert.equal(ui.find('[name=body]').value, '')
+  assert.equal(ui.writes().length, 0)
+  assert.equal(ui.doc.defaultView.localStorage.length + ui.doc.defaultView.sessionStorage.length, 0)
+})
