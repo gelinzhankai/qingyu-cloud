@@ -1,7 +1,10 @@
 package cloud
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var hashedName = regexp.MustCompile(`-[A-Za-z0-9_]{8,32}\.(js|css|woff2|webp|png|mp4|avif)$`)
@@ -18,8 +22,24 @@ var publicLicense = regexp.MustCompile(`^assets/(Lucide|LobeHub|SimpleIcons)-LIC
 var publicFile = regexp.MustCompile(`^(?:assets|account|home|ops|shared)/[A-Za-z0-9_./-]+\.(?:js|css|ico|png|webp|jpg|avif|mp4|woff2|svg)$`)
 
 type publicAsset struct {
-	path, etag, cache, contentType string
-	br, gz                         bool
+	path, cache, contentType string
+	etag                     map[string]string
+	br, gz                   bool
+}
+
+// Release archives normalize modification times. Equal-length pages may refer
+// to entirely different chunks, so fingerprint each encoded representation once.
+func fileTag(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err = io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return strconv.Quote(hex.EncodeToString(h.Sum(nil)[:16])), nil
 }
 
 // Build an allow-list once per immutable deployment. No directory listing,
@@ -46,10 +66,6 @@ func mountSite(mux *http.ServeMux, dir string) error {
 			}
 			url = "/" + rel
 		}
-		info, e := d.Info()
-		if e != nil {
-			return e
-		}
 		entry := publicAsset{path: name, contentType: mime.TypeByExtension(path.Ext(url)), cache: "public, max-age=3600, must-revalidate"}
 		if html {
 			entry.contentType = "text/html; charset=utf-8"
@@ -70,10 +86,20 @@ func mountSite(mux *http.ServeMux, dir string) error {
 		if hashedName.MatchString(rel) {
 			entry.cache = "public, max-age=31536000, immutable"
 		}
-		entry.etag = strconv.Quote(strconv.FormatInt(info.ModTime().UnixNano(), 36) + "-" + strconv.FormatInt(info.Size(), 36))
 		exists := func(p string) bool { f, err := os.Lstat(p); return err == nil && f.Mode().IsRegular() }
 		entry.br = exists(name + ".br")
 		entry.gz = exists(name + ".gz")
+		entry.etag = make(map[string]string, 3)
+		for enc, suffix := range map[string]string{"": "", "br": ".br", "gzip": ".gz"} {
+			if enc == "br" && !entry.br || enc == "gzip" && !entry.gz {
+				continue
+			}
+			stamp, e := fileTag(name + suffix)
+			if e != nil {
+				return e
+			}
+			entry.etag[enc] = stamp
+		}
 		files[url] = entry
 		return nil
 	})
@@ -151,6 +177,6 @@ func (f publicAsset) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	header.Set("Content-Type", f.contentType)
 	header.Set("Cache-Control", f.cache)
-	header.Set("ETag", strings.TrimSuffix(f.etag, "\"")+encoding+"\"")
-	http.ServeContent(w, r, f.path, fi.ModTime(), stream)
+	header.Set("ETag", f.etag[encoding])
+	http.ServeContent(w, r, f.path, time.Time{}, stream)
 }

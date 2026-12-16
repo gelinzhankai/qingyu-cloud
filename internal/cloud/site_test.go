@@ -104,3 +104,49 @@ func TestStaticMountAndApiShareOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestEqualSizeReleaseAndRevalidatedPage(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"index.html", "account/index.html", "ops/index.html"} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("start"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixed, err := os.Stat(filepath.Join(dir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(text, etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		file := filepath.Join(dir, "index.html")
+		if e := os.WriteFile(file, []byte(text), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.Chtimes(file, fixed.ModTime(), fixed.ModTime()); e != nil {
+			t.Fatal(e)
+		}
+		mux := http.NewServeMux()
+		if e := mountSite(mux, dir); e != nil {
+			t.Fatal(e)
+		}
+		req := httptest.NewRequest("GET", "/", nil)
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	before := load("old entry", "").Header().Get("ETag")
+	got := load("new entry", before)
+	if got.Code != http.StatusOK || got.Body.String() != "new entry" || got.Header().Get("ETag") == before {
+		t.Fatal("browser kept stale page after equal-size release", got.Code)
+	}
+	if load("new entry", got.Header().Get("ETag")).Code != http.StatusNotModified {
+		t.Fatal("unchanged asset was retransmitted")
+	}
+}
