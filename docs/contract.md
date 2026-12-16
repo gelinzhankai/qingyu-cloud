@@ -21,9 +21,11 @@
 
 ## 支持与公告
 
-- GET `/info` 公开，返回 `{notice:"",lines:[{id,name,status:"ok"|"maintenance"|"issue"|"unknown",detail,checkedAt}],apps:[{id,name,status:"routed"|"reachable"|"unknown",detail,checkedAt}],version}`。状态无证据或过期则 unknown。GET `/admin/info` 供运营编辑，POST `/admin/info` 同结构提交和返回，带版本并发校验，修改状态才重新计时。应用按 name 与官网匹配。
+- GET `/info` 公开，返回 `{notice:"",lines:[{id,name,status:"ok"|"maintenance"|"issue"|"unknown",detail,checkedAt}],apps:[{id,name,status:"routed"|"reachable"|"unknown",detail,checkedAt}],version}`。状态无证据或过期则 unknown。GET `/admin/info` 供运营编辑，POST `/admin/info` 同结构提交和返回，带版本并发校验，修改状态或明确复测（提交 checkedAt 为 -1）才重新计时。仅修改说明不刷新时间。线路 24 小时、应用 7 天后无新证据转为未知。应用按 name 与官网匹配。
 - Ticket 为 `{id,subject,status:"open"|"answered"|"closed",createdAt,updatedAt,messages:[{body,by:"user"|"admin",createdAt}]}`。GET `/tickets` 返回 `{tickets:[Ticket]}`，POST `/tickets` 传 `{subject,body}` 返回 `{ticket}`。POST `/tickets/{id}/reply` 传 `{body}`，POST `/tickets/{id}/close` 传 `{}`，均返回 `{ticket}`。主题 2–60 字，正文 2–2000 字。运营使用相同路径加 `/admin` 前缀，含 email，无创建操作。
 - GET `/admin/audit` 返回 `{events:[{at,actor,action,target}]}`，新到旧，无密钥或私人内容。
+
+订单和工单列表均按每页至多 100 条分页。返回 nextCursor 为空时表示末页，有值时在相应列表添加 ?before= 后接 URL 编码后的游标，游标仅适用于原账号和接口。
 
 ## 前端目录
 

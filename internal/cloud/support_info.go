@@ -115,7 +115,7 @@ func validateStatuses(next, previous []statusRecord, line bool, at int64) bool {
 		if !cleanText(row.Detail, 0, 160) || (row.Detail == "" && row.Status != "unknown") {
 			return false
 		}
-		if row.Status != old.Status || row.Detail != old.Detail || row.CheckedAt == -1 {
+		if row.Status != old.Status || row.CheckedAt == -1 {
 			row.CheckedAt = at
 		} else {
 			row.CheckedAt = old.CheckedAt

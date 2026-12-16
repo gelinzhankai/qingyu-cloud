@@ -14,12 +14,24 @@ import (
 
 type privateHandler func(http.ResponseWriter, *http.Request, Actor)
 
+// An old tab may still be showing a different person's form. Never use the
+// expectation as authentication: compare only after looking up the cookie.
+func wrongOwner(w http.ResponseWriter, r *http.Request, u Actor) bool {
+	if expected := r.Header.Get("X-QY-Account"); expected != "" && expected != u.ID {
+		fail(w, 401, "account_changed", "登录账号已切换，请重新核对")
+		return true
+	}
+	return false
+}
+
 func (a *App) member(h privateHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, err := a.lookupSession(r)
 		switch {
 		case err == nil:
-			h(w, r, user)
+			if !wrongOwner(w, r, user) {
+				h(w, r, user)
+			}
 		case errors.Is(err, sql.ErrNoRows):
 			fail(w, 401, "unauthorized", "请先登录")
 		default:

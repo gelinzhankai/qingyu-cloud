@@ -3,7 +3,9 @@ package cloud
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -14,6 +16,7 @@ type message struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 type ticket struct {
+	ordinal   int64
 	ID        string    `json:"id"`
 	Email     string    `json:"email,omitempty"`
 	Subject   string    `json:"subject"`
@@ -25,7 +28,7 @@ type ticket struct {
 
 // The owner predicate also applies to the message join. Do not fetch by ID
 // alone and decide whether to serialize a ticket afterwards.
-func readTickets(tx *sql.Tx, userID, id string, admin bool) ([]ticket, error) {
+func readTickets(tx *sql.Tx, userID, id string, admin bool, beforeTime, beforeID int64) ([]ticket, error) {
 	q := `WITH selection AS (
    SELECT t.id,t.subject,t.status,t.created_at,t.updated_at,t.rowid AS ordinal,
           CASE WHEN ? THEN u.email ELSE '' END email
@@ -39,8 +42,12 @@ func readTickets(tx *sql.Tx, userID, id string, admin bool) ([]ticket, error) {
 		q += " AND t.id=?"
 		params = append(params, id)
 	}
-	q += ` ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 100)
-   SELECT s.id,s.email,s.subject,s.status,s.created_at,s.updated_at,m.body,m.author,m.created_at
+	if beforeID != 0 {
+		q += " AND (t.updated_at,t.rowid)<(?,?)"
+		params = append(params, beforeTime, beforeID)
+	}
+	q += ` ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 101)
+   SELECT s.ordinal,s.id,s.email,s.subject,s.status,s.created_at,s.updated_at,m.body,m.author,m.created_at
    FROM selection s JOIN messages m ON m.ticket_id=s.id
    ORDER BY s.updated_at DESC,s.ordinal DESC,m.id`
 	rows, err := tx.Query(q, params...)
@@ -52,7 +59,7 @@ func readTickets(tx *sql.Tx, userID, id string, admin bool) ([]ticket, error) {
 	for rows.Next() {
 		var t ticket
 		var m message
-		if err = rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.CreatedAt, &t.UpdatedAt, &m.Body, &m.By, &m.CreatedAt); err != nil {
+		if err = rows.Scan(&t.ordinal, &t.ID, &t.Email, &t.Subject, &t.Status, &t.CreatedAt, &t.UpdatedAt, &m.Body, &m.By, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		if len(tickets) == 0 || tickets[len(tickets)-1].ID != t.ID {
@@ -72,12 +79,35 @@ func (a *App) tickets(admin bool) privateHandler {
 			return
 		}
 		defer tx.Rollback()
-		results, e := readTickets(tx, u.ID, "", admin)
+		var beforeTime, beforeID int64
+		scope := "tickets:" + u.ID + ":" + strconv.FormatBool(admin)
+		if cursor := r.URL.Query().Get("before"); cursor != "" {
+			value, err := unseal(a.key, cursor, scope)
+			if err != nil {
+				fail(w, 400, "cursor", "请刷新工单列表")
+				return
+			}
+			if _, err = fmt.Sscanf(value, "%d:%d", &beforeTime, &beforeID); err != nil || beforeID <= 0 {
+				fail(w, 400, "cursor", "请刷新工单列表")
+				return
+			}
+		}
+		results, e := readTickets(tx, u.ID, "", admin, beforeTime, beforeID)
 		if e != nil || tx.Commit() != nil {
 			internalError(w)
 			return
 		}
-		send(w, 200, map[string][]ticket{"tickets": results})
+		next := ""
+		if len(results) > 100 {
+			last := results[99]
+			results = results[:100]
+			next, e = seal(a.key, fmt.Sprintf("%d:%d", last.UpdatedAt, last.ordinal), scope)
+			if e != nil {
+				internalError(w)
+				return
+			}
+		}
+		send(w, 200, map[string]any{"tickets": results, "nextCursor": next})
 	}
 }
 
@@ -177,7 +207,7 @@ func (a *App) ticketAction(admin bool, action string) privateHandler {
 			internalError(w)
 			return
 		}
-		result, e := readTickets(tx, u.ID, id, admin)
+		result, e := readTickets(tx, u.ID, id, admin, 0, 0)
 		if e != nil || len(result) != 1 || tx.Commit() != nil {
 			internalError(w)
 			return

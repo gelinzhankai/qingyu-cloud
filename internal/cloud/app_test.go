@@ -104,3 +104,35 @@ func TestRejectOversizedBeforeAuth(t *testing.T) {
 		}
 	}
 }
+func TestExpectedSessionOwner(t *testing.T) {
+	a := newTestApp(t)
+	res, alice := authCall(t, a, "register", authCredentials("first@example.test"), nil, 200)
+	_, bob := authCall(t, a, "register", authCredentials("next@example.test"), nil, 200)
+	for _, tc := range []struct {
+		path, body string
+		expected   int
+		cookie     *http.Cookie
+	}{
+		{"/api/tickets", "", 401, bob},
+		{"/api/tickets", `{"subject":"账户切换","body":"禁止错误归属"}`, 401, bob},
+		{"/api/logout", "{}", 401, bob},
+		{"/api/tickets", "", 200, alice},
+	} {
+		method := "GET"
+		if tc.body != "" {
+			method = "POST"
+		}
+		r := httptest.NewRequest(method, a.origin+tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-QY-Request", "1")
+		r.Header.Set("Origin", a.origin)
+		r.Header.Set("X-QY-Account", res.User.ID)
+		r.AddCookie(tc.cookie)
+		w := httptest.NewRecorder()
+		a.Handler().ServeHTTP(w, r)
+		if w.Code != tc.expected || tc.expected == 401 && !strings.Contains(w.Body.String(), "account_changed") {
+			t.Errorf("%s %s %d", method, tc.path, w.Code)
+		}
+	}
+	authCall(t, a, "sessions", nil, bob, 200)
+}

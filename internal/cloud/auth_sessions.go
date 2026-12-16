@@ -170,6 +170,9 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil {
+		if wrongOwner(w, r, user) {
+			return
+		}
 		err = a.removeSession(r, user, user.SessionID, "session.logout")
 		if err != nil && !errors.Is(err, errNoSession) && !errors.Is(err, errInvalidAuth) {
 			internalError(w)

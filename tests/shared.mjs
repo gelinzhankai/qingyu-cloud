@@ -36,3 +36,18 @@ test('二维码本地生成，绝不发起网络请求',async t=>{
   t.mock.method(globalThis,'fetch',()=>assert.fail('网络请求'))
   assert.match(await qr('https://example.test/abc'), /^data:image\/png;base64,/)
 })
+test('跨窗口换号时，后续私有请求带上原始账号标识',async t=>{
+ const calls=[]
+ t.mock.method(globalThis,'fetch',async(path,opt)=>{
+  calls.push(opt.headers)
+  if(path==='/api/session')return Response.json({user:{id:'initial-account'}})
+  return Response.json({ok:true})
+ })
+ await api('/session')
+ await api('/orders')
+ await api('/tickets',{body:'test'},{expectedUserId:'form-owner'})
+ await api('/plans')
+ await api('/logout',{})
+ await api('/orders')
+ assert.deepEqual(calls.map(h=>h['X-QY-Account']),[undefined,'initial-account','form-owner',undefined,'initial-account',undefined])
+})
