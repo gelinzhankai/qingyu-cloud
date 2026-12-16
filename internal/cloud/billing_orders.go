@@ -191,7 +191,7 @@ func (a *App) cancelOrder(w http.ResponseWriter, r *http.Request, actor Actor) {
 	if !decode(w, r, &struct{}{}) {
 		return
 	}
-	a.changeOrder(w, r, actor, "cancelled", "", "order.cancel")
+	a.changeOrder(w, r, actor, "pending", "cancelled", "", "order.cancel")
 }
 
 func (a *App) reviewOrder(w http.ResponseWriter, r *http.Request, actor Actor) {
@@ -209,15 +209,21 @@ func (a *App) reviewOrder(w http.ResponseWriter, r *http.Request, actor Actor) {
 	}
 	switch in.Decision {
 	case "approve":
-		a.changeOrder(w, r, actor, "approved", in.Note, "order.approve")
+		a.changeOrder(w, r, actor, "pending", "approved", in.Note, "order.approve")
 	case "reject":
-		a.changeOrder(w, r, actor, "rejected", in.Note, "order.reject")
+		a.changeOrder(w, r, actor, "pending", "rejected", in.Note, "order.reject")
+	case "return":
+		if !cleanText(in.Note, 2, 500) {
+			fail(w, 400, "invalid_note", "请填写 2 至 500 字退回原因")
+			return
+		}
+		a.changeOrder(w, r, actor, "approved", "rejected", in.Note, "order.return")
 	default:
 		fail(w, 400, "invalid_review", "请选择通过或拒绝")
 	}
 }
 
-func (a *App) changeOrder(w http.ResponseWriter, r *http.Request, actor Actor, status, note, action string) {
+func (a *App) changeOrder(w http.ResponseWriter, r *http.Request, actor Actor, prior, status, note, action string) {
 	a.billingTransaction(w, r, func(tx *sql.Tx, now int64) (any, error) {
 		o, err := scanBillingOrder(tx.QueryRow(billingOrderQuery+"WHERE o.id=?", r.PathValue("id")))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -229,10 +235,10 @@ func (a *App) changeOrder(w http.ResponseWriter, r *http.Request, actor Actor, s
 		if status == "cancelled" && o.userID != actor.ID {
 			return nil, billingOrderMissing
 		}
-		if o.Status != "pending" {
+		if o.Status != prior {
 			return nil, billingOrderChanged
 		}
-		if err := transitionBillingOrder(tx, o.ID, "pending", status, note, now); err != nil {
+		if err := transitionBillingOrder(tx, o.ID, prior, status, note, now); err != nil {
 			return nil, err
 		}
 		o.Status, o.Note, o.UpdatedAt = status, note, now
