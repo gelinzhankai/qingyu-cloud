@@ -2,7 +2,9 @@ package cloud
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -14,12 +16,15 @@ type privateHandler func(http.ResponseWriter, *http.Request, Actor)
 
 func (a *App) member(h privateHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := a.authenticate(r)
-		if !ok {
+		user, err := a.lookupSession(r)
+		switch {
+		case err == nil:
+			h(w, r, user)
+		case errors.Is(err, sql.ErrNoRows):
 			fail(w, 401, "unauthorized", "请先登录")
-			return
+		default:
+			internalError(w)
 		}
-		h(w, r, user)
 	}
 }
 

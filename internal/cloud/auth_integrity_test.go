@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// Execute a competing request while this HTTP request is reading its body.
-// This deterministically exercises the gap between middleware and commit.
+// The HTTP guard reads the body before authenticating. Trigger a logout while
+// the sender is stalled to verify that the guard sees the revoked session.
 type authSlowBody struct {
 	*strings.Reader
 	beforeRead func()
@@ -58,6 +58,34 @@ func TestAuthRevokedClientCannotFinishPendingRevocation(t *testing.T) {
 	authCall(t, a, "sessions", nil, other, 200)
 }
 
+func TestAuthRevokeRechecksIdentityAfterAuthentication(t *testing.T) {
+	a := newTestApp(t)
+	_, client := authCall(t, a, "register", authCredentials(authEmail), nil, 200)
+	_, other := authCall(t, a, "login", authCredentials(authEmail), nil, 200)
+	targetReq := httptest.NewRequest("GET", a.origin+"/api/session", nil)
+	targetReq.AddCookie(other)
+	target, ok := a.authenticate(targetReq)
+	if !ok || target.SessionID == "" {
+		t.Fatal("target session must be live")
+	}
+	r := httptest.NewRequest("POST", a.origin+"/api/sessions/"+target.SessionID+"/revoke", strings.NewReader("{}"))
+	r.SetPathValue("id", target.SessionID)
+	r.AddCookie(client)
+	actor, ok := a.authenticate(r)
+	if !ok || actor.ID != target.ID || actor.SessionID == target.SessionID {
+		t.Fatal("expected two distinct sessions for the same account")
+	}
+	// Reproduce a revocation after the member middleware resolves the actor.
+	// Calling the handler directly avoids re-authenticating the stale request.
+	authCall(t, a, "logout", struct{}{}, client, 200)
+	w := httptest.NewRecorder()
+	a.revokeSession(w, r, actor)
+	if w.Code != 401 {
+		t.Errorf("stale identity was allowed to revoke another device, got %d", w.Code)
+	}
+	authCall(t, a, "sessions", nil, other, 200)
+}
+
 // Exercise the failure path with a real unavailable store. Logout must not
 // claim a server-side revocation that did not happen.
 func TestAuthStoreUnavailable(t *testing.T) {
@@ -66,7 +94,7 @@ func TestAuthStoreUnavailable(t *testing.T) {
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"session", "logout"} {
+	for _, path := range []string{"session", "logout", "sessions", "admin/audit"} {
 		var body any
 		if path == "logout" {
 			body = struct{}{}
@@ -76,6 +104,7 @@ func TestAuthStoreUnavailable(t *testing.T) {
 			t.Errorf("%s must report store failure, got HTTP %d", path, w.Code)
 		}
 	}
+	authCall(t, a, "sessions", nil, nil, 401)
 }
 
 func TestAuthSecretStorageAndHTTPS(t *testing.T) {
