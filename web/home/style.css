@@ -1,6 +1,7 @@
 @import "./base.css";
 @import "./story.css";
 @import "./showcase.css";
+@import "./aurora-preview.css";
 
 a{text-decoration:none;transition:background-color .18s,color .18s,box-shadow .18s;touch-action:manipulation}
 svg.lucide{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}

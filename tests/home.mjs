@@ -329,6 +329,194 @@ test('减弱动态与小窗采用自然滚动，两组内容都可聚焦',async 
   }
 })
 
+test('冷启动直达套餐，高清图片和影片都未返回时仍有同帧极光封面',async t=>{
+  const {w,find,click,show,tick}=await home(t)
+  const sheet=w.document.createElement('style')
+  sheet.textContent=buildSync({entryPoints:['web/home/style.css'],external:['/assets/*'],bundle:true,write:false,minify:true}).outputFiles[0].text
+  w.document.head.append(sheet)
+  const film=find('.cinema'),poster=find('.cinema img')
+  const background=()=>w.getComputedStyle(film).backgroundImage
+  assert.equal(find('video'),null)
+  click('.hero-button')
+  const cover=background().match(/data:image\/webp;base64,([\w+/=]+)/)
+  assert.ok(cover,'套餐首帧不可依赖额外网络请求')
+  const data=Buffer.from(cover[1],'base64')
+  assert.ok(data.length<16*1024,'内嵌极光首帧应控制在 16 KiB 内')
+  const {width,height}=await sharp(data).metadata()
+  assert.equal(width*9,height*16)
+  // 8x4 RGB average colours sampled from the first decoded frame of
+  // aurora-1080.mp4. The separate static fallback has different mountain peaks.
+  const original=Buffer.from('FYSEGIGMG3aKGmSGEjteBRY1Aw4kAQkcE1JXGWlqF4aDK8G9JKenMW+HGTZZFSlJGyc7IjFIGyhIIzpYK0tfNlFiIjxOJT5NDzNEEzhMEEBTGnN7GHJ3I15vFDZRFDFL','base64')
+  const small=await sharp(data).resize(8,4,{fit:'fill'}).raw().toBuffer()
+  const error=small.reduce((sum,x,i)=>sum+Math.abs(x-original[i]),0)/small.length
+  assert.ok(error<9,'微缩封面与影片实帧颜色不一致，像素均差 '+error)
+  assert.ok(width>=512)
+  show(1);tick(0);tick(1100)
+  assert.equal(find('video.on-air'),null)
+  assert.equal(w.getComputedStyle(poster).opacity,'0')
+  assert.equal(poster.getAttribute('src'),null,'正常播放不应额外下载不同场景的备用图')
+  assert.equal(background().includes(cover[1]),true)
+})
+
+// Separate a playable media element from a frame actually submitted to the
+// compositor. The decoder can initially return opaque black for a valid size.
+function decoder(w,{callbacks=true}={}){
+  const queue=new Map()
+  let id=0,reads=0,black=false
+  const media=w.HTMLVideoElement.prototype
+  media.play=function(){return Promise.resolve()}
+  if(callbacks){
+    media.requestVideoFrameCallback=function(fn){queue.set(++id,{el:this,fn});return id}
+    media.cancelVideoFrameCallback=key=>queue.delete(key)
+  }
+  w.HTMLCanvasElement.prototype.getContext=function(type){
+    if(type!=='2d'||this.isConnected)return null
+    return {clearRect(){},drawImage(){},getImageData(x,y,width,height){
+      assert.ok(width*height<=256,'只在交接时抽样少量像素')
+      reads++
+      const data=new Uint8ClampedArray(4*width*height)
+      for(let i=0;i<data.length;i+=4){data[i+1]=black?0:140;data[i+3]=255}
+      return {data}
+    }}
+  }
+  return {
+    ready(el,height=1080){
+      Object.defineProperties(el,{readyState:{value:4},videoWidth:{value:height*16/9},videoHeight:{value:height}})
+      el.dispatchEvent(new w.Event('canplay'))
+    },
+    paint(el,dark=false){
+      black=dark
+      for(const [key,entry] of [...queue]){
+        if(entry.el!==el)continue
+        queue.delete(key)
+        entry.fn(w.performance.now(),{mediaTime:el.currentTime,width:el.videoWidth,height:el.videoHeight})
+      }
+    },
+    get reads(){return reads}
+  }
+}
+
+test('可播放与黑色首帧都不遮盖极光，首个有内容的帧才交接且不逐帧读回',async t=>{
+  const {w,find,show,tick,click}=await home(t)
+  const frames=decoder(w)
+  show(1);tick(0)
+  const video=find('video')
+  frames.ready(video);tick(16)
+  assert.equal(find('.on-air'),null,'canplay 不能证实画面已经呈现')
+  assert.doesNotMatch(find('.source-size').textContent,/1080/)
+  frames.paint(video,true);tick(45)
+  assert.equal(find('.on-air'),null,'黑帧不得移除封面')
+  frames.paint(video);tick(45)
+  assert.equal(find('video.on-air'),video)
+  assert.equal(find('.source-size').textContent,'1920 × 1080')
+  const verified=frames.reads
+  assert.ok(verified>0)
+  for(let i=0;i<20;i++){video.currentTime+=.016;frames.paint(video);tick(16)}
+  assert.equal(frames.reads,verified)
+  click('[data-demo=restart]')
+  assert.equal(find('video.on-air'),null,'重播寻址中不可闪回末帧')
+  frames.paint(video);tick(0)
+  assert.equal(find('video.on-air'),video)
+})
+
+test('暂停换档时旧帧留到新帧可见，解码错误和迟到回调不会盖住封面',async t=>{
+  const {w,find,show,tick,click}=await home(t)
+  const frames=decoder(w)
+  show(1);tick(0);tick(1100);click('.mini-toggle')
+  const hd=find('video[src$="1080.mp4"]')
+  frames.ready(hd);frames.paint(hd)
+  assert.equal(find('video.on-air'),hd)
+  click('[data-demo=quality]');click('[data-level="2160"]')
+  const uhd=find('video[src$="2160.mp4"]')
+  frames.ready(uhd);frames.paint(uhd,true)
+  assert.equal(find('video.on-air'),hd)
+  assert.equal(find('.source-size').textContent,'1920 × 1080')
+  assert.doesNotMatch(find('.chapter-note').textContent,/4K/)
+  uhd.dispatchEvent(new w.Event('error'));frames.paint(uhd)
+  assert.equal(find('video.on-air'),hd)
+  hd.dispatchEvent(new w.Event('error'))
+  assert.equal(find('video.on-air'),null)
+  assert.doesNotMatch(find('.source-size').textContent,/1080|2160/)
+  const sd=find('video[src$="720.mp4"]')
+  frames.ready(sd);frames.paint(sd)
+  assert.equal(find('video.on-air'),sd)
+  assert.equal(find('.reel-progress').value,'11')
+  assert.equal(find('.mini-toggle').getAttribute('aria-label'),'播放演示')
+})
+
+test('无帧回调时仍拦截初始黑屏，离屏停止采样，返回后可恢复',async t=>{
+  const {w,find,show,tick}=await home(t)
+  const frames=decoder(w,{callbacks:false})
+  show(1);tick(0)
+  const video=find('video')
+  frames.paint(video,true);frames.ready(video);tick(16)
+  assert.equal(find('video.on-air'),null)
+  const reads=frames.reads
+  show(0);tick(3000)
+  assert.equal(frames.reads,reads)
+  show(1);frames.paint(video);tick(0);tick(150)
+  assert.equal(find('video.on-air'),video)
+})
+
+test('连续黑帧逐步降低读回频率，恢复后重新显示视频',async t=>{
+  const {w,find,show,tick}=await home(t)
+  const frames=decoder(w)
+  show(1);tick(0)
+  const hd=find('video')
+  frames.ready(hd)
+  for(let i=0;i<100;i++){
+    hd.currentTime+=.016;frames.paint(hd,true);tick(16)
+  }
+  assert.equal(find('video.on-air'),null)
+  assert.ok(frames.reads>0&&frames.reads<=8,'1.6 秒内读回了 '+frames.reads+' 次')
+  for(let i=0;i<50;i++){
+    hd.currentTime+=.016;frames.paint(hd);tick(16)
+  }
+  assert.equal(find('video.on-air'),hd)
+})
+
+test('弱网首帧等待期间不反复寻址，重播则撤销旧目标并重新验帧',async t=>{
+  const {w,find,show,tick,click}=await home(t)
+  const frames=decoder(w)
+  show(1);tick(0);tick(700)
+  const hd=find('video')
+  frames.ready(hd);tick(0)
+  assert.equal(hd.currentTime,.7)
+  tick(700)
+  assert.equal(hd.currentTime,.7,'不能以每帧更新的目标打断首次解码')
+  click('[data-demo=restart]')
+  assert.equal(hd.currentTime,0)
+  assert.equal(find('video.on-air'),null)
+  frames.paint(hd);tick(0)
+  assert.equal(find('video.on-air'),hd)
+  tick(800)
+  assert.equal(find('video.on-air'),null,'弱网停顿后重新寻址须先回到极光封面')
+  frames.paint(hd,true);tick(50)
+  assert.equal(find('video.on-air'),null)
+  frames.paint(hd);tick(50)
+  assert.equal(find('video.on-air'),hd)
+})
+
+test('23 秒自动回环显示封面直到下一轮首帧，不重建视频或重复拉取轨道',async t=>{
+  const {w,find,all,show,tick}=await home(t)
+  const frames=decoder(w)
+  show(1);tick(0)
+  const hd=find('video')
+  frames.ready(hd);frames.paint(hd);tick(0)
+  hd.currentTime=3.3;tick(3300)
+  const uhd=find('video[src$="2160.mp4"]')
+  frames.ready(uhd,2160);tick(0)
+  assert.equal(find('video.on-air'),hd)
+  frames.paint(uhd);tick(0)
+  assert.equal(find('video.on-air'),uhd)
+  tick(5000);tick(14750)
+  assert.equal(find('.reel-tab[aria-pressed=true]').dataset.demo,'youtube')
+  assert.equal(find('video.on-air'),null)
+  frames.paint(hd);tick(45)
+  assert.equal(find('video.on-air'),hd)
+  assert.equal(all('video').length,2)
+})
+
 test('进入视口才加载媒体，23 秒闭环，长帧保留超出的时间',async t=>{
   const {find,all,show,tick,w,d}=await home(t)
   const scene=()=>find('.reel-tab[aria-pressed=true]')?.dataset.demo
@@ -389,6 +577,7 @@ test('缺少可见性观察器时仍按视野启停影片',async t=>{
 
 test('解码失败后不虚报画质，保留封面、后续工作区和购买操作',async t=>{
   const {w,find,show,tick}=await home(t)
+  mountStyles(w,'showcase')
   show(1);tick(0);tick(3700)
   const video=find('video[src$="2160.mp4"]')
   assert.ok(video)
@@ -404,7 +593,13 @@ test('解码失败后不虚报画质，保留封面、后续工作区和购买�
   tick(12);tick(12)
   assert.equal(find('.source-size').textContent,'静态封面')
   assert.doesNotMatch(find('.chapter-note').textContent,/4K/)
-  assert.equal(find('.cinema img').getAttribute('src'),'/assets/aurora.webp')
+  const poster=find('.cinema img')
+  assert.equal(poster.getAttribute('src'),'/assets/aurora.webp')
+  poster.dispatchEvent(new w.Event('error'))
+  assert.equal(w.getComputedStyle(poster).opacity,'0')
+  Object.defineProperty(poster,'naturalWidth',{value:1280})
+  poster.dispatchEvent(new w.Event('load'))
+  assert.equal(w.getComputedStyle(poster).opacity,'1')
   tick(5000)
   assert.equal(find('.reel-tab[aria-pressed=true]').dataset.demo,'chatgpt')
   assert.equal(find('.pick .primary').getAttribute('href'),'/account/?plan=plus')
@@ -506,8 +701,8 @@ test('所有场景图标、渐变及图片均能在本站解析，纸燕保留�
   }
   const images=new Set()
   for (const image of all('img')) {
-    images.add(image.getAttribute('src'))
-    for(const source of (image.getAttribute('srcset')||'').split(',')) {
+    images.add(image.getAttribute('src')||image.dataset.fallback)
+    for(const source of (image.getAttribute('srcset')||image.dataset.fallbackSet||'').split(',')) {
       if(source) images.add(source.trim().split(' ')[0])
     }
   }

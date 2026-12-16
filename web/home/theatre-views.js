@@ -99,7 +99,7 @@ export function theatre(){
     </div>
     <div class="reel-scene">
      <div class="cinema">
-      <img data-src="/assets/aurora.webp" data-srcset="/assets/aurora-720.webp 720w, /assets/aurora.webp 1280w" sizes="(max-width:760px) 92vw, 54vw" width="1280" height="720" decoding="async" alt="雪峰与湖面上空的北极光" draggable="false">
+      <img data-fallback="/assets/aurora.webp" data-fallback-set="/assets/aurora-720.webp 720w, /assets/aurora.webp 1280w" sizes="(max-width:760px) 92vw, 54vw" width="1280" height="720" decoding="async" alt="雪峰与湖面上空的北极光" draggable="false">
       <canvas aria-hidden="true"></canvas>
       <div class="quality-list" role="group" aria-label="演示画质" hidden>
        <div>画质</div>
