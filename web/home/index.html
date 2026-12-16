@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbfcff">
+  <meta name="description" content="轻羽云为 AI 对话、编程与影音提供按月订阅的网络服务。了解应用与线路状态、设备接入方式和每月流量套餐。">
+  <title>轻羽云 · 高速连接，畅用 AI</title>
+  <link rel="icon" href="/assets/cobalt.png">
+  <link rel="preload" as="image" href="/assets/mist.webp" imagesrcset="/assets/mist-720.webp 720w, /assets/mist.webp 1254w" imagesizes="(max-width:760px) min(85vw, 44.5svh), (max-width:970px) 53vw, min(49.8vw, 94.5svh, 946px)" fetchpriority="high">
+  <link rel="stylesheet" href="/home/style.css">
+  <script type="module" src="/home/index.js"></script>
+</head>
+<body>
+<div id="stage">
+<div class="story static">
+  <div class="mast">
+    <button class="nav-peek" aria-label="展开顶部导航" aria-controls="public-links" aria-expanded="false" tabindex="-1">
+      <img alt="" src="/assets/cobalt.png" width="32" height="32"><strong>轻羽云</strong><svg class="lucide lucide-chevron-down" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#chevron-down"></use></svg>
+    </button>
+    <header class="head">
+      <button class="brand" data-chapter="top" aria-label="轻羽云首页"><img src="/assets/cobalt.png" alt="" width="46" height="46" draggable="false"><strong>轻羽云</strong></button>
+      <nav id="public-links" aria-label="主导航">
+        <button data-chapter="price">订阅套餐</button>
+        <button data-chapter="apps">应用解锁</button>
+        <button data-open="status">线路状态</button>
+        <button data-chapter="devices">使用指南</button>
+      </nav>
+      <div class="head-actions">
+        <a href="/account/" class="login">登录</a>
+        <button class="hamb" aria-expanded="false" aria-label="展开主导航" aria-controls="public-links"><svg class="lucide lucide-menu" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#menu"></use></svg></button>
+      </div>
+    </header>
+  </div>
+  <main>
+    <div id="launch" class="launch">
+      <div class="panorama">
+        <section class="opening" aria-label="轻羽云介绍">
+          <div class="opening-copy">
+            <h1>高速连接，<br>畅用 <span>AI。</span></h1>
+            <p>为 AI 对话、编程与 4K 影音优化。</p>
+            <a class="primary hero-button" href="#explore-price" data-chapter="price">查看套餐 <svg class="lucide lucide-arrow-down-right" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#arrow-down-right"></use></svg></a>
+          </div>
+          <button class="flight" aria-label="轻触纸燕，体验振翅动效" title="轻触纸燕">
+            <img class="paper" alt="雾蓝折纸燕" src="/assets/mist.webp" srcset="/assets/mist-720.webp 720w, /assets/mist.webp 1254w" sizes="(max-width:760px) min(85vw, 44.5svh), (max-width:970px) 53vw, min(49.8vw, 94.5svh, 946px)" width="1254" height="1254" fetchpriority="high" draggable="false">
+          </button>
+          <button class="swoop" aria-label="向下探索" data-chapter="speed"><svg class="lucide lucide-arrow-down" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#arrow-down"></use></svg></button>
+        </section>
+        <div class="velocity" id="explore-speed">
+          <div class="airscape">
+            <img src="/assets/hypersky.webp" alt="" width="1881" height="836" fetchpriority="low" decoding="async" draggable="false">
+          </div>
+          <div class="night-tint" aria-hidden="true"></div>
+          <div class="chapter-frame">
+            <div class="speed-scene">
+              <div class="speed-copy section-wrap">
+                <div>
+                  <h2><span>快，</span><br>也要走对路。</h2>
+                  <p>为 AI 应用单独分流，日常访问沿用常规线路。</p>
+                  <button class="r-link inverted" data-open="status">查看线路状态<svg class="lucide lucide-arrow-up-right" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#arrow-up-right"></use></svg></button>
+                </div>
+              </div>
+            </div>
+            <section id="explore-apps" class="ecosystem" aria-label="应用展示">
+              <canvas class="stream-field" aria-hidden="true"></canvas>
+              <div class="app-copy section-wrap">
+                <h2 id="app-line"><span>从一句提问，</span><span>到一个想法。</span></h2>
+                <div role="group" aria-label="按应用场景查看" class="segments">
+                  <button aria-pressed="true">AI 助手</button>
+                  <button aria-pressed="false">开发工具</button>
+                  <button aria-pressed="false">影音娱乐</button>
+                  <button aria-pressed="false">社交沟通</button>
+                </div>
+                <div id="app-spot" aria-live="polite"></div>
+                <button class="r-link" data-open="apps">查看全部应用解锁情况<svg class="lucide lucide-arrow-right" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#arrow-right"></use></svg></button>
+              </div>
+            </section>
+          </div>
+          <button class="to-apps" data-chapter="apps" aria-label="探索应用" hidden><svg class="lucide lucide-arrow-down" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#arrow-down"></use></svg></button>
+        </div>
+        <canvas class="slipstream" aria-hidden="true"></canvas>
+      </div>
+    </div>
+    <section id="explore-devices" class="use-anywhere">
+      <div class="spread section-wrap">
+        <div class="hardware reveal">
+          <img alt="笔记本和手机上的雾蓝纸燕" data-src="/assets/devices.webp" data-srcset="/assets/devices-800.webp 800w, /assets/devices.webp 1536w" sizes="(max-width:760px) min(94vw, 460px), min(46vw, 886px)" width="1536" height="1024" decoding="async" draggable="false">
+        </div>
+        <div class="device-copy reveal">
+          <h2>换个屏幕，<br><span>接着用。</span></h2>
+          <p>一份订阅，多台设备共享每月流量。</p>
+          <div role="group" aria-label="选择设备系统" class="segments">
+            <button aria-pressed="true">Windows</button>
+            <button aria-pressed="false">macOS</button>
+            <button aria-pressed="false">iOS</button>
+            <button aria-pressed="false">Android</button>
+          </div>
+          <div id="client-guide" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+    <section id="explore-price" class="price">
+      <div class="section-wrap spread">
+        <div class="price-copy reveal">
+          <h2>每个月，<br>轻装出发。</h2>
+          <p>每月在开通日重置流量，余量不结转。</p>
+          <div class="home-plans" aria-live="polite">
+            <a class="sub-link" href="/account/?view=plans">查看当前套餐 <svg class="lucide lucide-arrow-right" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#arrow-right"></use></svg></a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="bottom-bar">
+    <div class="section-wrap">
+      <button class="brand" data-chapter="top" aria-label="轻羽云首页"><img src="/assets/cobalt.png" alt="" width="46" height="46" draggable="false"><strong>轻羽云</strong></button>
+      <div class="recap">
+        <button class="sub-link" data-open="plans">套餐与常见问题</button>
+        <button class="sub-link" data-open="status">线路状态</button>
+        <button class="sub-link" data-open="guide">使用指南</button>
+        <a class="sub-link" href="/account/?view=support">帮助与工单</a>
+      </div>
+      <button class="back-top" data-chapter="top" aria-label="回到顶部"><svg class="lucide lucide-arrow-up" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#arrow-up"></use></svg></button>
+    </div>
+  </footer>
+</div>
+</div>
+<dialog id="details" aria-labelledby="details-title">
+  <button class="x-btn" aria-label="关闭" autofocus><svg class="lucide lucide-x" aria-hidden="true" viewBox="0 0 24 24"><use href="/assets/glyphs.svg#x"></use></svg></button>
+  <h2 id="details-title"></h2>
+  <div class="details-body"></div>
+</dialog>
+</body>
+</html>
