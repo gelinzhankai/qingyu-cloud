@@ -1,13 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdtemp, readFile, readdir, lstat, rm, realpath } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { bundle } from '../scripts/bundle.mjs'
 
-test('发布包只含三页、版本化依赖与许可资源，压缩版本一致', async()=>{
-  const out = await mkdtemp(join(tmpdir(),'qingyu-public-'))
+test('发布包只含三页、版本化依赖与许可资源，压缩版本一致', async t=>{
+  const tmp = await realpath(tmpdir())
+  const out = await mkdtemp(join(tmp,'qingyu-public-'))
+  t.after(async()=>{
+    assert.equal(await realpath(out),out)
+    assert.equal(dirname(out),tmp)
+    assert.match(basename(out),/^qingyu-public-[a-zA-Z0-9]{6}$/)
+    assert.equal((await lstat(out)).isSymbolicLink(),false)
+    await rm(out,{recursive:true})
+  })
   const summary=await bundle(out)
   assert.ok(summary.home.jsGzip <= 35*1024)
   assert.ok(summary.home.compressed <= 300*1024)

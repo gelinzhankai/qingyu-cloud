@@ -1,0 +1,43 @@
+[Unit]
+Description=Qingyu account and subscription service
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=6
+
+[Service]
+User=qingyu
+Group=qingyu
+EnvironmentFile=/etc/qingyu/site.env
+WorkingDirectory=/opt/qingyu/current
+ExecStart=/opt/qingyu/current/qingyu serve
+StateDirectory=qingyu
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+PrivateTmp=true
+PrivateDevices=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryHigh=112M
+MemoryMax=144M
+TasksMax=64
+LimitNOFILE=2048
+
+[Install]
+WantedBy=multi-user.target
