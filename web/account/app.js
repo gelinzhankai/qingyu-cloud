@@ -8,7 +8,7 @@ import { authorize, closeDialog, confirm } from './dialog.js'
 
 function freshState() {
   return {
-    user: null, compact: false, view: 'overview', device: 0, client: 1, step: 0,
+    user: null, compact: false, view: 'overview', device: 0, client: 1, step: 0, format: 'url',
     selected: '', chosen: 0, scale: 130, detail: '', requestId: '', saving: '',
     drafts: new Map(), uncertain: new Map(), nextCursor: '', loadedPages: 0
   }
@@ -547,6 +547,7 @@ export function mountAccount(root, transport) {
     find('#estimate').innerHTML = estimate(state)
   })
   root.addEventListener('change', ({target}) => {
+    if (target.name === 'format') state.format = target.value === 'clashUrl' ? 'clashUrl' : 'url'
     if (target.name === 'client') {
       state.client = Number(target.value)
       state.step = 0

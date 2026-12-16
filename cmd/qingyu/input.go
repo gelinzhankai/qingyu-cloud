@@ -170,8 +170,7 @@ func prepareCommand(args []string, in io.Reader, out io.Writer) (operation, erro
 		}
 		now := time.Now().Unix()
 		for _, v := range p.Checks {
-			if strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Status) == "" || !v.Timely(now) ||
-				(v.Status != "unknown" && strings.TrimSpace(v.Detail) == "") {
+			if !v.ValidInput(now) {
 				return nil, usage
 			}
 		}

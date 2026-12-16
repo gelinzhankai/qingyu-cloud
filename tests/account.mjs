@@ -314,6 +314,27 @@ for (const measured of [true, false]) {
 
 const lastSecond = {...active, syncedAt: now-600, meterExpiresAt: now+1}
 
+test('托管计量刷新保留当前账号已选的订阅格式，不预取凭据', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: now*1000})
+  const access = {url: 'https://profile.invalid/one', clashUrl: 'https://profile.invalid/two'}
+  const ui = await open(t, '?view=subscription', {'/subscription': lastSecond, 'POST /access': access})
+  let copied
+  Object.defineProperty(ui.navigator, 'clipboard', {value: {writeText: async value => { copied = value }}})
+  const select = ui.find('select[name=format]')
+  assert.equal(select.value, 'url')
+  select.value = 'clashUrl'
+  select.dispatchEvent(new ui.window.Event('change', {bubbles: true}))
+  ui.responses['/subscription'] = {...active, syncedAt: now+1, meterExpiresAt: now+602}
+  t.mock.timers.tick(1000)
+  await tick()
+  assert.equal(ui.calls.filter(c => c.endpoint === '/subscription').length, 2)
+  assert.equal(ui.find('select[name=format]').value, 'clashUrl')
+  assert.equal(ui.posts('/access').length, 0)
+  await ui.click('复制订阅')
+  assert.equal(copied, access.clashUrl)
+  assert.equal(ui.window.localStorage.length + ui.window.sessionStorage.length, 0)
+})
+
 test('托管计量到期自动核对，网络中断时移除导入及旧地址并保留最近读数', async t => {
   t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: now*1000})
   const ui = await open(t, '?view=subscription', {'/subscription': lastSecond,

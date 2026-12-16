@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLocalCommandsRejectForeignStoreWithoutWriting(t *testing.T) {
@@ -153,6 +155,15 @@ func TestLocalRejectedInputDoesNotMigrateOldStore(t *testing.T) {
 	}
 	legacy()
 	existing := filepath.Join(os.Getenv("QY_DATA"), "store.db")
+	observation := func(status, detail string) string {
+		body, err := json.Marshal(map[string]any{"checks": []any{map[string]any{
+			"id": "direct", "status": status, "detail": detail, "checkedAt": time.Now().Unix(),
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
 	for _, tc := range []struct {
 		args []string
 		body string
@@ -184,6 +195,9 @@ func TestLocalRejectedInputDoesNotMigrateOldStore(t *testing.T) {
 		{[]string{"observations"}, `{"checks":[]}`},
 		{[]string{"observations"}, `{"checks":[{}]}`},
 		{[]string{"observations"}, `{"checks":[{"id":"example","status":"ok","checkedAt":1,"detail":"stale"}]}`},
+		{[]string{"observations"}, observation("unsupported", "正常")},
+		{[]string{"observations"}, observation("ok", strings.Repeat("好", 161))},
+		{[]string{"observations"}, observation("ok", "控制\u0001字符")},
 	} {
 		var out bytes.Buffer
 		if err := command(tc.args, strings.NewReader(tc.body), &out); err == nil || out.Len() != 0 {
@@ -198,4 +212,6 @@ func TestLocalRejectedInputDoesNotMigrateOldStore(t *testing.T) {
 	if !migrated() {
 		t.Fatal("valid check no longer applied the pending migration")
 	}
+	call("observations", observation("ok", strings.Repeat("好", 160)), true)
+	call("observations", observation("routed", "应用分流不是线路状态"), false)
 }

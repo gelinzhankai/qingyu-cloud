@@ -50,7 +50,7 @@ export function accessPanel(format = 'url', fixed = false) {
   const caption = format === 'clashUrl' ? 'Clash' : '通用'
   return `<section class="access" aria-label="订阅地址"><div class="panel-title"><h2>导入订阅</h2>
     ${fixed ? badge(caption + ' 格式') : `<select name="format" aria-label="订阅格式">
-      <option value="url">通用订阅</option><option value="clashUrl">Clash 订阅</option>
+      <option value="url">通用订阅</option><option value="clashUrl"${format === 'clashUrl' ? ' selected' : ''}>Clash 订阅</option>
     </select>`}</div>
     <p>订阅地址和二维码仅供本人使用。请勿分享或发送给客服。</p>
     <div class="actions">${action('copy', '复制订阅', 'primary', 'copy', fixed ? format : '')}
@@ -120,7 +120,7 @@ function empty(sub, waiting) {
     link('plans', expired ? '重新开通' : '选择月付套餐', 'primary', 'arrow-right'))
 }
 
-export function subscription({subscription: sub, orders, view, info}) {
+export function subscription({subscription: sub, orders, view, info, format}) {
   const waiting = unfinished(orders)
   const details = view === 'subscription'
   const active = current(sub)
@@ -130,7 +130,7 @@ export function subscription({subscription: sub, orders, view, info}) {
   const notice = info?.notice ? `<section class="notice">${icon('bell')}<span>${esc(info.notice)}</span></section>` : ''
   if (!active) return welcome + notice + empty(sub, waiting) + (details ? timeline(sub) : '')
   const access = canImport(sub)
-    ? accessPanel()
+    ? accessPanel(format)
     : `<section class="access"><h2>${sub.disabled ? '本期订阅已停用' : '暂时无法导入订阅'}</h2><p>${importNotice(sub)}</p>
         ${link('support', '联系支持', 'sub-link', 'arrow-right')}</section>`
   return welcome + notice + pendingNotice(waiting) + `<div class="two dash-top">${quota(sub)}${summary(sub, waiting, details)}</div>

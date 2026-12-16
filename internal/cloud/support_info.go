@@ -89,6 +89,24 @@ func (a *App) getInfo(w http.ResponseWriter, public bool) {
 	send(w, 200, info)
 }
 
+// Before the store is opened, line is nil. Only the store knows which
+// category an ID belongs to. The status vocabulary and text rules are shared.
+func validStatusFields(status, detail string, line *bool) bool {
+	if !cleanText(detail, 0, 160) || (detail == "" && status != "unknown") {
+		return false
+	}
+	switch status {
+	case "unknown":
+		return true
+	case "ok", "maintenance", "issue":
+		return line == nil || *line
+	case "routed", "reachable":
+		return line == nil || !*line
+	default:
+		return false
+	}
+}
+
 func validateStatuses(next, previous []statusRecord, line bool, at int64) bool {
 	if len(next) != len(previous) {
 		return false
@@ -98,21 +116,8 @@ func validateStatuses(next, previous []statusRecord, line bool, at int64) bool {
 		if row.ID != old.ID || row.Name != old.Name {
 			return false
 		}
-		switch row.Status {
-		case "unknown":
-		case "ok", "maintenance", "issue":
-			if !line {
-				return false
-			}
-		case "routed", "reachable":
-			if line {
-				return false
-			}
-		default:
-			return false
-		}
 		row.Detail = strings.TrimSpace(row.Detail)
-		if !cleanText(row.Detail, 0, 160) || (row.Detail == "" && row.Status != "unknown") {
+		if !validStatusFields(row.Status, row.Detail, &line) {
 			return false
 		}
 		if row.Status != old.Status || row.CheckedAt == -1 {
@@ -188,6 +193,12 @@ type Observation struct {
 // Timely checks the observation window both before opening a store and at commit.
 func (v Observation) Timely(now int64) bool {
 	return v.CheckedAt > 0 && v.CheckedAt <= now+5 && now-v.CheckedAt <= int64((7*24*time.Hour)/time.Second)
+}
+
+// ValidInput checks everything that does not depend on the stored ID.
+func (v Observation) ValidInput(now int64) bool {
+	return strings.TrimSpace(v.ID) != "" && v.Timely(now) &&
+		validStatusFields(v.Status, strings.TrimSpace(v.Detail), nil)
 }
 
 func (a *App) RecordChecks(checks []Observation) error {
