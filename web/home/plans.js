@@ -29,7 +29,7 @@ export function plansPanel(root, flight) {
       slider.setAttribute('aria-valuetext', plan.gb + ' GB，每月 ' + money(plan.priceFen).slice(1) + ' 元')
       panel.querySelector('.scale').style.setProperty('--selected',100 * index / (plans.length - 1) + '%')
     }
-    panel.querySelector('#subscribe-text').textContent = '订阅 ' + plan.gb + ' GB'
+    panel.querySelector('#subscribe-text').textContent = '申请 ' + plan.gb + ' GB'
     panel.querySelector('.primary').href = '/account/?plan=' + plan.id
   }
 

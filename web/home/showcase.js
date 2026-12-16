@@ -18,6 +18,7 @@ export function playback(reel){
  const time=t=>'0:'+String(Math.floor(t)).padStart(2,'0');
  const inView=()=>!disconnected&&(visible||zoomed)&&!document.hidden;
  const enabled=()=>inView()&&playing;
+ const saving=()=>!!navigator.connection?.saveData;
  const movie=filmPlayer(film,()=>{if(inView()&&!playing&&sceneIndex===0)draw(position)});
  function showOptions(open){
   if(menu.hidden===open){menu.hidden=!open;geometry=null;gear.setAttribute('aria-expanded',String(open))}
@@ -41,7 +42,8 @@ export function playback(reel){
   return {tabs:tabs.map(tab=>dot(tab)),gear:dot(gear,.29),level:menu.hidden?null:dot(levels[0],.67)}
  }
  function moveCursor(t){
-  const tap=[.42,OPEN,SELECT,...reelScenes.slice(1).map(s=>s.start)].find(at=>t>=at-.88&&t<=at+.46);
+  const taps=saving()?[.42]:[.42,OPEN,SELECT];
+  const tap=[...taps,...reelScenes.slice(1).map(s=>s.start)].find(at=>t>=at-.88&&t<=at+.46);
   if(touched||reduce.matches||tap===undefined){pointer.hidden=true;return}
   geometry ||= coordinates();
   const {tabs:spots,gear:settings,level:fourK}=geometry;
@@ -60,15 +62,16 @@ export function playback(reel){
   film.classList.remove('clean-shot')
  }
  function displayFilm(t){
-  const level=chosen||(t<SELECT?1080:2160);
-  showOptions(qualityPopup===null?!chosen&&t>=OPEN&&t<CLOSE:qualityPopup);
+  const auto=!chosen&&!saving();
+  const requested=chosen||(auto?(t<SELECT?1080:2160):720);
+  const level=inView()?movie.frame(t,requested,enabled(),auto&&t>=1&&t<SELECT):requested;
+  showOptions(qualityPopup===null?auto&&t>=OPEN&&t<CLOSE:qualityPopup);
   const number=String(level);
   if(gear.dataset.current!==number){
    gear.dataset.current=number;badge.textContent=level===2160?'4K':number+'p';
    levels.forEach(item=>item.setAttribute('aria-pressed',String(item.dataset.level===number)));
    geometry=null
   }
-  if(inView())movie.frame(t,level,enabled(),!chosen&&t>=1&&t<SELECT);
   // Let the lake fill the screen for one uninterrupted beat. The outer controls remain available.
   const clean=enabled()&&!reduce.matches&&t>=4.45&&t<7.12&&menu.hidden&&performance.now()>=showControlsUntil;
   film.classList.toggle('clean-shot',clean);

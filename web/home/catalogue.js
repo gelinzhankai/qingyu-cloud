@@ -77,7 +77,7 @@ export function bindCatalogue(root, journey, plans) {
   const spot = root.querySelector('#app-spot')
   const guide = root.querySelector('#client-guide')
   let apps = [], lines = [], notice = '', os = 0, chapter = 0, expiry = 0
-  let loading = false, failed = false, current = ''
+  let loading = false, failed = false, current = '', opener = null
 
   const observed = key => evidence(apps.find(row => row?.name === names[key]))
   const retry = () => failed ? '<p>暂时无法获取检查记录。<button class="sub-link" data-refresh>重试</button></p>' : ''
@@ -171,10 +171,20 @@ export function bindCatalogue(root, journey, plans) {
   root.addEventListener('click', e => {
     const trigger = e.target.closest('[data-open]')
     if (!trigger) return
+    opener = trigger
     current = trigger.dataset.open
     drawDialog(current)
     dialog.showModal()
     dialog.scrollTop = 0
+  })
+  dialog.addEventListener('close', () => {
+    if (dialog.open || !opener) return
+    const mast = opener.closest('.mast')
+    if (mast && mast.querySelector('.head').inert) mast.querySelector('.nav-peek').focus({preventScroll:true})
+    else if (mast && getComputedStyle(mast.querySelector('.hamb')).display !== 'none') {
+      mast.querySelector('.hamb').focus({preventScroll:true})
+    }
+    opener = null
   })
   dialog.addEventListener('click', e => {
     if (e.target.closest('[data-refresh]')) refresh()

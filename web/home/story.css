@@ -88,6 +88,7 @@
 .bottom-bar .brand{font-size:21px;gap:7px}.recap{display:flex;gap:clamp(18px,2.7cqw,55px)}.recap :is(a,button){font-weight:500;font-size:15px}
 .back-top{border-radius:50%;display:grid;place-items:center;width:47px;height:47px;background:#eef2fa;color:#15233d}.back-top:hover{background:#dfe8f9}
 .story.motion .reveal{transition:opacity .65s,transform .8s cubic-bezier(.18,.73,.25,1)}
+.story.motion .reveal.direct{transition:none}
 .story.motion .reveal:not(.revealed):not(:focus-within){opacity:.08;transform:translateY(55px)}
 .story .opening-copy,.story .swoop,.story .velocity,.story .flight,.story .speed-copy,.story .airscape{backface-visibility:hidden}
 .story .opening-copy,.story .swoop,.story .velocity,.story .flight,.story .speed-copy,.story .airscape{transition:none}
@@ -129,7 +130,8 @@
  .app-copy h2,.device-copy h2,.story .price h2{font-size:clamp(40px,9.5cqw,60px);line-height:1.14}
  .app-copy h2 span{display:block}.segments{gap:1px;padding:4px}.segments button,.device-copy .segments button{padding:8px 12px;font-size:14px;min-height:39px}
  .app-copy .segments{margin-top:31px}
- #app-spot{flex-wrap:wrap;gap:27px 6cqw;max-width:400px;margin:42px auto 32px}.app-tile{min-width:23cqw;gap:5px}
+ #app-spot{flex-wrap:wrap;gap:27px 6%;width:100%;max-width:400px;margin:42px auto 32px}
+ .app-tile{min-width:0;flex:0 0 28%;gap:5px}
  .app-emblem{width:clamp(60px,16cqw,80px);margin-bottom:8px}.app-tile strong{font-size:14px}.app-tile small{font-size:12px}
  .spread{flex-direction:column;align-items:center;text-align:center;gap:38px}.hardware{margin:0;width:min(100%,460px)}
  .device-copy,.price-copy{width:100%}.device-copy>p,.price .price-copy>p{margin:18px auto 0;font-size:clamp(14px,3.9cqw,18px)}
@@ -150,8 +152,8 @@
  .story{--measure:calc(100% - 32px)}.opening-copy p{font-size:13px;letter-spacing:-.035em}.opening-copy h1{font-size:41px}
  .opening .hero-button{font-size:15px;margin-top:20px;min-height:46px}
  .segments button,.device-copy .segments button{padding-inline:7px;font-size:12px}.segments button{min-height:39px}
- .app-tile{min-width:22cqw}.app-tile strong{font-size:13px}.app-tile small{font-size:11px}.app-emblem{width:54px}
- #app-spot{column-gap:5cqw}.story .price h2{font-size:26px}.price .pick{gap:18px}.price .price-copy>p{font-size:13px}
+ .app-tile strong{font-size:13px}.app-tile small{font-size:11px}.app-emblem{width:54px}
+ #app-spot{column-gap:5%}.story .price h2{font-size:26px}.price .pick{gap:18px}.price .price-copy>p{font-size:13px}
 }
 @media(max-height:675px){
  @container screen (max-width:760px){

@@ -80,6 +80,7 @@
 .blank-line{color:var(--quiet);font-size:2.13cqw;white-space:nowrap;gap:.36cqw}
 .blank-line i{color:var(--fg)}
 .waiting .blank-line i{animation:readyCaret 1.16s steps(1) infinite}
+.paused .typing .work-welcome i,.paused .waiting .blank-line i,.paused .reel-cursor.pressing:before{animation-play-state:paused}
 .compose-actions,.work-environment{display:flex;align-items:center;gap:1.19cqw}
 .compose-actions{margin-top:3.72cqw;min-height:3.85cqw;color:var(--fg);font-size:1.73cqw;font-weight:525;white-space:nowrap}
 .compose-actions svg{width:1.23em;height:1.23em}
@@ -140,7 +141,6 @@ dialog.cinema-modal{position:fixed;inset:0;border:none;margin:auto;background:no
 .cinema-modal .reel-progress{margin-top:0}
 
 @media (max-width:680px){dialog.cinema-modal{width:98vw}.cinema-modal .reel-frame{border-radius:14px}.cinema-modal .reel-strip{font-size:14px;gap:7px}}
-@media (max-height:540px) and (orientation:landscape){dialog.cinema-modal{width:min(96vw,calc((100dvh - 98px)*1.63))}.cinema-modal .reel-progress{display:none}.cinema-modal .reel-strip{margin-top:6px}.cinema-modal .reel-strip button{width:34px;height:34px}}
 @container player (max-width:648px){
  .reel-strip{flex-wrap:wrap;row-gap:5px;margin-inline:1cqw}
  .reel-progress{flex:0 0 93%;order:5;margin:0}
@@ -186,5 +186,12 @@ dialog.cinema-modal{position:fixed;inset:0;border:none;margin:auto;background:no
  .price .section-wrap.spread{display:flex;align-items:center;gap:42px;width:min(92%,570px)}.price .price-copy{max-width:100%}.price .reel{width:100%;flex:none;order:1;margin-top:0}
  .price .home-plans{margin-top:28px}.price .pick{margin-top:21px}
  .mast.compact.over-screen:not(.revealed-nav) .nav-peek:not(:focus-visible){pointer-events:none;opacity:0;transform:translate(-50%,-12px) scale(.9);transition:opacity .14s,transform .14s}
+}
+@media (max-height:540px) and (orientation:landscape){
+ dialog.cinema-modal{width:min(96vw,calc((100dvh - 111px)*1.63))}
+ .cinema-modal .reel-strip{margin-top:6px;flex-wrap:nowrap;gap:6px}
+ .cinema-modal .reel-strip button{flex:none;width:34px;height:34px}
+ .cinema-modal .reel-progress{flex:1;order:0;margin:0 4px;min-width:60px;height:32px}
+ @container player (max-width:365px){.cinema-modal .reel-strip .chapter-note{display:none}}
 }
 @media(prefers-reduced-motion:reduce){.reel-cursor{display:none}.waiting .blank-line i{animation:none;opacity:1}.work-logo,.workspace>div,.composer,.work-environment{animation:none}}

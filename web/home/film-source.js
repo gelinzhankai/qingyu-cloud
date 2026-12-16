@@ -28,6 +28,22 @@ export function filmPlayer(film,refresh){
   return track
  }
  function freeze(){for(const track of tracks.values())stop(track)}
+ function source(level){
+  const target=prepare(level);
+  if(!target.failed)return target;
+  const ready=track=>track&&!track.failed&&track.el.readyState>=2&&track.el.videoWidth>0;
+  // A failed upgrade must not blank the track already on screen. Avoid
+  // opening a higher bitrate to recover from a lower bitrate failure.
+  if(ready(active)&&(!navigator.connection?.saveData||active.level<=level))return active;
+  const lower=[1080,720].filter(height=>height<level);
+  const buffered=lower.map(height=>tracks.get(height)).find(ready);
+  if(buffered)return buffered;
+  for(const height of lower){
+    const candidate=prepare(height);
+    if(!candidate.failed)return candidate
+  }
+  return null
+ }
  function present(track,t,play){
   const el=track.el;
   const seeking=el.seeking,slip=Math.abs(el.currentTime-t);
@@ -52,10 +68,13 @@ export function filmPlayer(film,refresh){
   }
  }
  function frame(t,level,play,warm){
-  if(closed)return;
-  const next=prepare(level);
-  if(warm&&play&&!navigator.connection?.saveData)prepare(2160);
-  if(next.failed){
+  if(closed)return level;
+  const next=source(level);
+  if(warm&&play&&next?.level===1080&&!navigator.connection?.saveData)prepare(2160);
+  if(active?.failed){
+    stop(active);active.el.classList.remove('on-air');active=null
+  }
+  if(!next){
    if(active){stop(active);active.el.classList.remove('on-air');active=null}
    if(Math.abs(t-drawn)>=1/25||!renderer){
      if(!loading){
@@ -70,11 +89,13 @@ export function filmPlayer(film,refresh){
      if(label.textContent!==status)label.textContent=status;
      drawn=t
    }
-   return
+   return level
   }
+  if(next.level!==level&&!active&&!film.classList.contains('rendered')&&label.textContent!=='静态封面')label.textContent='静态封面';
   for(const tr of tracks.values())if(tr!==next&&tr!==active)stop(tr);
   if(!play)freeze();
   if(next.el.readyState>=1)present(next,t,play)
+  return next.level
  }
  function destroy(){
   closed=true;controller.abort();freeze();

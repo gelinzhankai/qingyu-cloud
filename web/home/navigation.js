@@ -33,7 +33,11 @@ export function bindNavigation(root, journey) {
     } else {
       const limit = document.documentElement.scrollHeight - window.innerHeight
       const destination = limit > 0 ? Math.min(top,limit) : top
-      travelTo(destination, !journey.reduced && Math.abs(destination-y)>140,focus)
+      // A request for pricing should skip the intervening chapters. Remove
+      // the entrance transition before scrolling, even on the very first paint.
+      const direct = name === 'price'
+      if (direct) target.querySelectorAll('.reveal').forEach(el => el.classList.add('revealed','direct'))
+      travelTo(destination, !direct && !journey.reduced && Math.abs(destination-y)>140,focus)
     }
   }
 

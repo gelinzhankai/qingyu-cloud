@@ -157,7 +157,7 @@ test('真实月价、容量和账户状态驱动选择，登录链接只带套�
   input('#capacity',0)
   assert.match(find('#capacity').getAttribute('aria-valuetext'),/110 GB.*31\.9/)
   assert.equal(find('.pick .primary').getAttribute('href'),'/account/?plan=light')
-  assert.match(find('#subscribe-text').textContent,/110 GB/)
+  assert.equal(find('#subscribe-text').textContent,'申请 110 GB')
 })
 
 test('下架后不再出现旧档位，单档不显示滑块',async t=>{
@@ -394,6 +394,12 @@ test('解码失败后不虚报画质，保留封面、后续工作区和购买�
   assert.ok(video)
   video.dispatchEvent(new w.Event('error'))
   tick(25)
+  for(const level of [1080,720]){
+    const lower=find('video[src$="'+level+'.mp4"]')
+    assert.ok(lower,'应先尝试更低码率，再启用画布或封面')
+    lower.dispatchEvent(new w.Event('error'))
+    tick(25)
+  }
   await new Promise(resolve=>setImmediate(resolve))
   tick(12);tick(12)
   assert.equal(find('.source-size').textContent,'静态封面')
@@ -553,4 +559,149 @@ test('粒子圈平滑追随指针，反向不跳动，离开后回拢并停止�
   const settled=frames
   advance(100)
   assert.equal(frames,settled)
+})
+
+function mountStyles(w,name) {
+  const sheet=w.document.createElement('style')
+  sheet.textContent=readFileSync('web/home/'+name+'.css','utf8')
+  w.document.head.append(sheet)
+  return sheet
+}
+
+test('首页与导航直达套餐，视野观察器尚未回调时首帧也完整显示',async t=>{
+  for(const trigger of ['.hero-button','#public-links [data-chapter=price]']){
+    const {w,find,click}=await home(t,{setup(w){
+      // A native smooth scroll does not reach its destination on this frame.
+      const scroll=w.scrollTo
+      w.scrollTo=options=>{ if(options.behavior!=='smooth')scroll(options) }
+      w.IntersectionObserver=class extends w.IntersectionObserver {
+        observe(el){ if(!el.matches('.reveal'))super.observe(el) }
+      }
+    }})
+    mountStyles(w,'story')
+    assert.equal(+w.getComputedStyle(find('.device-copy')).opacity,.08)
+    click(trigger)
+    assert.equal(w.scrollY,4*h)
+    for(const selector of ['.price-copy','.reel']){
+      const style=w.getComputedStyle(find(selector))
+      assert.equal(+style.opacity,1)
+      assert.ok(!style.transition||style.transition==='none')
+    }
+    assert.match(find('.price-copy').textContent,/每个月.*¥52\.30.*申请 240 GB/s)
+    assert.equal(+w.getComputedStyle(find('.device-copy')).opacity,.08)
+  }
+})
+
+test('五项 AI 应用在平板和手机上有足够空间排成三加二',async t=>{
+  const {w,find,all}=await home(t)
+  const style=mountStyles(w,'story')
+  // jsdom has no layout. Apply each container's matching CSSOM rules, then
+  // compare the resulting flex-item minimum and gutters to the available span.
+  const css=[...style.sheet.cssRules]
+  for(const width of [320,390,600,720,760]){
+    const rules=css.flatMap(rule=>{
+      if(!rule.containerName) return [rule.cssText]
+      const match=rule.conditionText.match(/(min|max)-width:\s*(\d+)px/)
+      if(!match || (match[1]==='max' ? width>+match[2] : width<+match[2]))return []
+      return [...rule.cssRules].map(sub=>sub.cssText)
+    })
+    style.textContent=rules.join('\n')
+    const box=w.getComputedStyle(find('#app-spot'))
+    const cards=all('.app-tile').map(el=>w.getComputedStyle(el))
+    const available=Math.min(width-(width<=366?32:width<=480?38:44),parseFloat(box.maxWidth))
+    const units=s=>s.endsWith('cqw')?parseFloat(s)*width/100:s.endsWith('%')?parseFloat(s)*available/100:parseFloat(s)||0
+    const gap=units(box.columnGap==='normal'?box.gap.split(' ').at(-1):box.columnGap)
+    const cell=card=>Math.max(units(card.flexBasis),units(card.minWidth))
+    const needed=n=>cards.slice(0,n).reduce((sum,c)=>sum+cell(c),gap*(n-1))
+    assert.equal(cards.length,5)
+    assert(needed(3)<=available+.01,width+'px 宽时三项至少需要 '+needed(3)+'px，可用 '+available+'px')
+    assert(needed(4)>available)
+  }
+})
+
+test('省流量只自动加载 720p，可手动切到 4K，重播恢复省流量',async t=>{
+  const {show,tick,click,find,all}=await home(t,{setup(w){
+    Object.defineProperty(w.navigator,'connection',{value:{saveData:true}})
+  }})
+  show(1);tick(0);tick(1500);tick(700)
+  assert.equal(find('.cinema-buttons b').textContent,'720p')
+  assert.equal(find('.quality-list').hidden,true)
+  tick(3000)
+  assert.deepEqual(all('video').map(el=>el.getAttribute('src')),['/assets/aurora-720.mp4'])
+  click('[data-demo=quality]');click('[data-level="2160"]')
+  assert.ok(find('video[src$="2160.mp4"]'))
+  assert.equal(find('.cinema-buttons b').textContent,'4K')
+  click('[data-demo=restart]');tick(0);tick(4600)
+  assert.equal(find('.cinema-buttons b').textContent,'720p')
+  tick(5000)
+  assert.equal(find('.reel-tab[aria-pressed=true]').dataset.demo,'chatgpt')
+})
+
+test('2160p 解码失败保留已就绪的 1080p，后者失败再降至 720p',async t=>{
+  const {show,tick,find,click,w}=await home(t)
+  show(1);tick(0);tick(1500);click('.mini-toggle')
+  const hd=find('video[src$="1080.mp4"]')
+  Object.defineProperties(hd,{readyState:{value:4},videoWidth:{value:1920},videoHeight:{value:1080}})
+  hd.dispatchEvent(new w.Event('canplay'))
+  assert.equal(find('video.on-air'),hd)
+  click('[data-demo=quality]');click('[data-level="2160"]')
+  find('video[src$="2160.mp4"]').dispatchEvent(new w.Event('error'))
+  assert.equal(find('video.on-air'),hd)
+  assert.equal(find('.source-size').textContent,'1920 × 1080')
+  assert.equal(find('.cinema-buttons b').textContent,'1080p')
+  assert.equal(find('video[src$="720.mp4"]'),null)
+  hd.dispatchEvent(new w.Event('error'))
+  const sd=find('video[src$="720.mp4"]')
+  assert.ok(sd)
+  Object.defineProperties(sd,{readyState:{value:4},videoWidth:{value:1280},videoHeight:{value:720}})
+  sd.dispatchEvent(new w.Event('canplay'))
+  assert.equal(find('video.on-air'),sd)
+  assert.equal(find('.source-size').textContent,'1280 × 720')
+  assert.equal(find('.mini-toggle').getAttribute('aria-label'),'播放演示')
+})
+
+test('手动暂停冻结打字和新对话光标，恢复播放后继续',async t=>{
+  const {w,show,tick,click,input,find}=await home(t)
+  mountStyles(w,'showcase')
+  show(1);tick(0);tick(9500);click('.mini-toggle')
+  const state=selector=>w.getComputedStyle(find(selector)).animationPlayState
+  assert.equal(state('.typing .work-welcome i'),'paused')
+  input('.reel-progress',120)
+  assert.equal(state('.waiting .blank-line i'),'paused')
+  click('[data-demo=zoom]')
+  assert.equal(state('.waiting .blank-line i'),'paused')
+  click('.mini-toggle')
+  assert.equal(state('.waiting .blank-line i'),'running')
+})
+
+test('低矮横屏放大演示仍能聚焦、拖动和用方向键调整进度',async t=>{
+  const {w,find,click,input,key}=await home(t,{viewport:360})
+  const sheet=mountStyles(w,'showcase')
+  // jsdom does not evaluate @media. The test frame is 740 × 360 landscape.
+  sheet.textContent=[...sheet.sheet.cssRules].flatMap(rule=>{
+    if(rule.constructor.name!=='CSSMediaRule')return [rule.cssText]
+    const condition=rule.conditionText.match(/max-height:\s*(\d+)px/)
+    if(!condition || 360>+condition[1] || rule.conditionText.includes('portrait'))return []
+    return [...rule.cssRules].map(child=>child.cssText)
+  }).join('\n')
+  click('[data-demo=zoom]')
+  const progress=find('.cinema-modal .reel-progress')
+  assert.notEqual(w.getComputedStyle(progress).display,'none')
+  progress.focus()
+  assert.equal(w.document.activeElement,progress)
+  assert(!key('.reel-progress','ArrowRight'))
+  input('.reel-progress',145)
+  assert.equal(find('[data-demo=claude]').getAttribute('aria-pressed'),'true')
+})
+
+test('从折叠导航打开线路状态，关闭弹窗后焦点回到可见小标',async t=>{
+  const {go,click,find,d}=await home(t)
+  go(h);click('.nav-peek')
+  find('#public-links [data-open=status]').focus()
+  click('#public-links [data-open=status]')
+  assert(find('#details').open)
+  assert(find('.head').inert)
+  click('#details .x-btn')
+  assert.equal(d.activeElement,find('.nav-peek'))
+  assert.equal(find('.nav-peek').getAttribute('aria-expanded'),'false')
 })
