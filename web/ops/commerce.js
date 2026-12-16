@@ -9,17 +9,34 @@ const policy = {
   change: '在已购周期结束后换档，本期额度和余量保持不变。'
 }
 
-function orderDetail(item, draft) {
+function deliveryActions(returning, draft) {
+  const copy = button('copy-order', '复制订单号', 'ghost', 'copy')
+  if (!returning) return `
+    <p class="hint">将订单号交给运维，由运维在受信任的命令行核对独立月付配置并交付。交付后请刷新查看。</p>
+    <div class="handoff">${copy}<span role="status"></span>${button('return-order', '退回未交付申请', 'tool')}</div>`
+  return `
+    <div class="handoff">${copy}<span role="status"></span></div>
+    <p class="return-warning">必须先与运维核对这笔申请尚未给客户开通。上游已准备的配置需另行停用，退回申请不会自动停用配置。</p>
+    ${draft ? `
+      <p class="preserve">退回原因（用户可见）　${esc(draft.note)}</p>
+      <p>退回后本次申请结束，用户可重新申请。</p>
+      <label class="check"><input type="checkbox" required name="notProvisioned">我已核对这笔申请尚未给客户开通</label>
+      <div class="actions">${button('back', '返回修改')}${button('confirm', '确认退回', 'danger')}</div>` : `
+      <label>退回原因（用户可见，2–500 字）<textarea name="note" required rows="3" placeholder="说明本次无法交付的原因，请勿填写密码或配置地址"></textarea></label>
+      <div class="actions">${button('cancel-return', '取消')}${button('return', '核对退回信息', 'primary')}</div>`}
+  `
+}
+
+function orderDetail(item, draft, returning) {
   const { plan, id, email, status, kind, updatedAt, note } = item
   const approve = draft?.decision === 'approve'
-  const title = draft ? (approve ? '确认通过这笔申请？' : '确认退回这笔申请？') : '申请详情'
+  const title = returning ? (draft ? '确认退回未交付申请？' : '退回未交付申请')
+    : draft ? (approve ? '确认通过这笔申请？' : '确认退回这笔申请？') : '申请详情'
   return `<section class="detail" tabindex="-1">
     <h2>${title}</h2>
     <p>${esc(email)} · ${kinds[kind]} · ${esc(plan.name)} ${plan.gb} GB · 1 个月 · 参考价 ${money(plan.priceFen)}</p>
     <p class="identifier">订单号 <code>${esc(id)}</code><br>最近更新 ${dateTime(updatedAt)}</p>
-    ${status === 'approved' ? `
-      <p class="hint">将订单号交给运维，由运维在受信任的命令行核对独立月付配置并交付。交付后请刷新查看。</p>
-      <div class="handoff">${button('copy-order', '复制订单号', 'ghost', 'copy')}<span role="status"></span></div>` : ''}
+    ${status === 'approved' ? deliveryActions(returning, draft) : ''}
     ${status !== 'pending' ? (note ? `<p class="preserve">审核说明　${esc(note)}</p>` : '') : `
       <p>${policy[kind]} 审核通过后仍需运维交付，本次不收款。</p>
       ${draft ? `<p class="preserve">审核说明　${esc(draft.note || '无')}</p>
@@ -39,6 +56,7 @@ export function orders({ panel, write, notice, older }, { orders, nextCursor }) 
     { nextCursor, older, row })
   let selected = -1
   let draft
+  let returning = false
   function row(item, index) {
     const open = selected === index
     const { id, email, plan, kind, status, createdAt } = item
@@ -52,7 +70,7 @@ export function orders({ panel, write, notice, older }, { orders, nextCursor }) 
         <button type="button" class="link" data-act="expand" data-index="${index}" aria-expanded="${open}"
           aria-label="${open ? '收起' : '查看'}申请 ${esc(id)}">${open ? '收起' : status === 'pending' ? '审核' : '查看'}${icon('chevron-down', 16)}</button>
       </div>
-      ${open ? orderDetail(item, draft) : ''}
+      ${open ? orderDetail(item, draft, returning) : ''}
     </article>`
   }
   function render(focus = false) {
@@ -68,6 +86,7 @@ export function orders({ panel, write, notice, older }, { orders, nextCursor }) 
     notice()
     if (act === 'expand') {
       selected = selected === +index ? -1 : +index
+      returning = false
       draft = null
       render(true)
       if (selected === -1) panel.querySelector(`[data-index="${index}"]`).focus()
@@ -79,7 +98,18 @@ export function orders({ panel, write, notice, older }, { orders, nextCursor }) 
       } catch {
         feedback.textContent = '请选中上方订单号，手动复制。'
       }
-    } else if (act === 'approve' || act === 'reject') {
+    } else if ((act === 'return-order' || act === 'cancel-return') && item.status === 'approved') {
+      returning = act === 'return-order'
+      draft = null
+      render(true)
+      panel.querySelector(returning ? '[name=note]' : '[data-act=return-order]').focus()
+    } else if (act === 'return' && returning && item.status === 'approved') {
+      const note = panel.querySelector('[name=note]').value.trim()
+      const length = [...note].length
+      if (length < 2 || length > 500) return notice('请填写 2 至 500 字的退回原因。', true)
+      draft = { decision: 'return', note }
+      render(true)
+    } else if ((act === 'approve' || act === 'reject') && item.status === 'pending') {
       const note = panel.querySelector('[name=note]').value.trim()
       if ([...note].length > 500) return notice('审核说明最多 500 字。', true)
       draft = { decision: act, note }
@@ -92,8 +122,12 @@ export function orders({ panel, write, notice, older }, { orders, nextCursor }) 
       field.value = note
       field.focus()
     } else if (act === 'confirm' && draft) {
+      if (draft.decision === 'return' && !panel.querySelector('[name=notProvisioned]')?.checked) {
+        return notice('请先核对这笔申请尚未给客户开通，再勾选确认。', true)
+      }
       write('/admin/orders/' + encodeURIComponent(item.id) + '/review', draft, ({ order }) => {
         orders[selected] = { ...item, ...order }
+        returning = false
         draft = null
         render()
         notice(order.status === 'approved' ? '审核已通过，等待运维交付。' : '已退回申请。')

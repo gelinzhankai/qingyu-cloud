@@ -676,3 +676,104 @@ test('运营 · 另一个窗口退出后立即清除私密工单与草稿，再�
   await ui.action('expand')
   assert.equal(ui.find('[name=body]').value, '')
 })
+
+const awaitingDelivery = { ...order, status: 'approved', note: '原审核说明' }
+
+test('运营 · 待交付可复制订单号并退回，单独填写可见原因，核验后才确认', async t => {
+  const reason = '本月暂时无法开通 <b>换档</b>'
+  const ui = await open(t, {
+    '/admin/orders': { orders: [awaitingDelivery] },
+    '/admin/orders/order-1/review': { order: { ...order, status: 'rejected', note: reason } }
+  })
+  await ui.action('expand')
+  assert.ok(ui.find('[data-act=copy-order]'))
+  assert.match(ui.find('[data-act=return-order]').textContent, /退回未交付申请/)
+  await ui.action('return-order')
+  assert.equal(ui.find('[name=note]').value, '')
+  assert.match(ui.find('.detail').textContent, /用户可见/)
+  assert.match(ui.find('.detail').textContent, /尚未.*开通/)
+  assert.match(ui.find('.detail').textContent, /上游.*配置.*另行停用/)
+  ui.input('note', '  ' + reason + '  ')
+  await ui.action('return')
+  assert.match(ui.find('.detail h2').textContent, /确认退回未交付申请/)
+  assert.ok(ui.find('.detail').textContent.includes(reason))
+  assert.equal(ui.root.querySelector('.detail b'), null)
+  await ui.action('confirm')
+  assert.equal(ui.writes().length, 0)
+  await ui.click('[name=notProvisioned]')
+  await ui.action('back')
+  assert.equal(ui.find('[name=note]').value, reason)
+  await ui.action('return')
+  assert.equal(ui.find('[name=notProvisioned]').checked, false)
+  await ui.click('[name=notProvisioned]')
+  assert.equal(ui.writes().length, 0)
+  await ui.action('confirm')
+  assert.deepEqual(ui.writes(), [['/admin/orders/order-1/review', { decision: 'return', note: reason }]])
+  assert.match(ui.find('article .badge').textContent, /已退回/)
+  assert.ok(ui.find('.detail').textContent.includes(reason))
+  assert.equal(ui.root.querySelector('[data-act=return-order], [data-act=copy-order], [data-act=confirm]'), null)
+})
+
+test('运营 · 退回未交付申请按去空白后的字符数限制 2 至 500 字，可取消且不误发', async t => {
+  const ui = await open(t, { '/admin/orders': { orders: [awaitingDelivery] } })
+  await ui.action('expand')
+  await ui.action('return-order')
+  for (const reason of ['  ', '  退 ', '💡', '因'.repeat(501)]) {
+    ui.input('note', reason)
+    await ui.action('return')
+    assert.match(ui.find('#message').textContent, /2.*500/)
+    assert.equal(ui.root.querySelector('[data-act=confirm]'), null)
+  }
+  for (const reason of ['缺货', '限'.repeat(499) + '💡']) {
+    ui.input('note', reason)
+    await ui.action('return')
+    assert.ok(ui.find('[data-act=confirm]'))
+    await ui.action('back')
+  }
+  await ui.action('cancel-return')
+  assert.equal(ui.root.querySelector('[name=note]'), null)
+  assert.match(ui.find('article .badge').textContent, /待交付/)
+  assert.equal(ui.writes().length, 0)
+})
+
+test('运营 · 退回未交付申请碰到 409 强制读回，已交付后不能再退回', async t => {
+  const ui = await open(t, {
+    '/admin/orders': { orders: [awaitingDelivery] },
+    '/admin/orders/order-1/review': failure(409, '申请状态已更新')
+  })
+  await ui.action('expand')
+  await ui.action('return-order')
+  ui.input('note', '额度暂时不足')
+  await ui.action('return')
+  await ui.click('[name=notProvisioned]')
+  await ui.action('confirm')
+  assert.equal(ui.root.querySelector('[data-act=confirm], [data-act=return-order]'), null)
+  assert.match(ui.text(), /申请状态已更新/)
+  ui.server['/admin/orders'] = { orders: [{ ...order, status: 'delivered' }] }
+  await ui.click('#panel [data-act=retry]')
+  await ui.action('expand')
+  assert.match(ui.find('article .badge').textContent, /已交付/)
+  assert.equal(ui.root.querySelector('[data-act=return-order], [data-act=approve], [data-act=reject]'), null)
+  assert.equal(ui.writes().length, 1)
+})
+
+test('运营 · 退回待交付仅限已批准申请，待审核和其他终态不开放', async t => {
+  const statuses = ['pending', 'rejected', 'cancelled', 'delivered', 'approved']
+  const ui = await open(t, { '/admin/orders': { orders: statuses.map((status, i) => ({ ...order, id: 'o' + i, status })) } })
+  for (let i = 0; i < statuses.length; i++) {
+    await ui.click('[data-index="' + i + '"]')
+    assert.equal(!!ui.root.querySelector('[data-act=return-order]'), statuses[i] === 'approved')
+    assert.equal(!!ui.root.querySelector('[data-act=reject]'), statuses[i] === 'pending')
+  }
+  assert.equal(ui.writes().length, 0)
+})
+
+test('运营 · 审计区分退回未交付申请与停发托管配置', async t => {
+  const ui = await open(t, { '/admin/audit': { events: [
+    { at: 1735660800, actor: admin.id, action: 'order.return', target: 'order-1' },
+    { at: 1735660800, actor: 'system', action: 'subscription.disable', target: 'account-1' }
+  ] } })
+  await ui.visit('audit')
+  assert.match(ui.text(), /退回未交付申请/)
+  assert.match(ui.text(), /停发托管配置/)
+})

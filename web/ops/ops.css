@@ -133,6 +133,8 @@ article {border-bottom: 1px solid var(--line)}
 .detail .identifier {font-size: 13px}
 .identifier code {user-select: all; -webkit-user-select: all; color: var(--ink)}
 .handoff {display: flex; flex-wrap: wrap; gap: 12px; align-items: center; color: var(--muted); font-size: 14px}
+.handoff [data-act=return-order] {margin-left: auto; font-weight: 450}
+.detail .return-warning {border-left: 3px solid #ba7a22; padding-left: 12px; color: #784810}
 .detail .ghost {background: white}
 .detail .ghost:hover {background: #e3eaf9}
 .preserve {white-space: pre-wrap}

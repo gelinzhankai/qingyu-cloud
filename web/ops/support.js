@@ -108,7 +108,8 @@ const actions = {
   'info.update': '发布公告与状态', 'info.check': '同步核验结果', 'plan.update': '调整套餐', 'admin.create': '创建管理员',
   'ticket.create': '提交工单', 'ticket.reply': '回复工单', 'ticket.close': '关闭工单',
   'order.create': '提交申请', 'order.cancel': '撤回申请', 'order.approve': '通过申请',
-  'order.reject': '退回申请', 'order.deliver': '交付订单', 'usage.sync': '同步用量',
+  'order.reject': '退回申请', 'order.return': '退回未交付申请', 'order.deliver': '交付订单', 'usage.sync': '同步用量',
+  'subscription.disable': '停发托管配置',
   'subscription.access': '读取订阅', 'session.login': '登录', 'session.logout': '退出登录',
   'session.revoke': '撤销会话', 'account.register': '注册账号', 'account.recover': '找回账号',
   'account.password': '修改密码'
